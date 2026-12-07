@@ -25,7 +25,7 @@
      --recursive          サブフォルダも対象にする
      --solo-only          Gemini API で「本人ソロ写真」だけに絞り込む (要 GEMINI_API_KEY)
      --ref-image PATH     本人アバター参照画像（複数指定可、省略時はアーカイブ最新3枚を自動使用）
-     --gemini-model NAME  使用する Gemini モデル (既定: gemini-2.5-flash)
+     --gemini-model NAME  使用する Gemini モデル (既定: gemini-3.5-flash)
      --phash-max 10       pHash ハミング距離しきい値 (既定: 10)
      --dhash-max 10       dHash ハミング距離しきい値 (既定: 10)
      --max-candidates 200 R2 に保持する未投稿候補の上限枚数 (既定: 200)
@@ -62,7 +62,7 @@ except ImportError as e:
 
 DEFAULT_ENV_FILE = Path.home() / ".config" / "ohatsui-candidates.env"
 DEFAULT_SITE_URL = os.environ.get("OHATSUI_SITE_URL", "https://ochoco-portfolio.pages.dev").rstrip("/")
-DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 R2_BUCKET = os.environ.get("OHATSUI_R2_BUCKET", "ohatui-images")
 
