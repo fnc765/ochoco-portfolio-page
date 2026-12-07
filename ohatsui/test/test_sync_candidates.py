@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""
+sync_candidates.py のユニットテスト
+  - 色味加工 + リサイズ + JPEG再圧縮に対する pHash / dHash の一致精度
+  - 元解像度維持 JPEG エンコード & サムネイル生成
+  - R2 差分同期（重複PUT回避 / 自動削除 / dismissed尊重 / 容量上限ガード）
+"""
+
+import io
+import json
+import random
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageEnhance
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "collector"))
+import sync_candidates as sc  # noqa: E402
+
+
+def make_scene_image(seed: int, size=(1920, 1080)) -> Image.Image:
+    """構造のある擬似写真画像を生成（グラデーション背景 + 複数オブジェクト + ハイライト）"""
+    rng = random.Random(seed)
+    w, h = size
+    img = Image.new("RGB", (w, h))
+    draw = ImageDraw.Draw(img)
+
+    # 背景グラデーション（横帯で高速描画）
+    r1, g1, b1 = rng.randint(20, 200), rng.randint(20, 200), rng.randint(40, 230)
+    r2, g2, b2 = rng.randint(20, 220), rng.randint(20, 220), rng.randint(20, 220)
+    steps = 60
+    for i in range(steps):
+        t = i / (steps - 1)
+        color = (
+            int(r1 + (r2 - r1) * t),
+            int(g1 + (g2 - g1) * t),
+            int(b1 + (b2 - b1) * t),
+        )
+        y0 = int(h * i / steps)
+        y1 = int(h * (i + 1) / steps) + 1
+        draw.rectangle([0, y0, w, y1], fill=color)
+
+    # ランダムな大〜中サイズの被写体（円・多角形・矩形）
+    for _ in range(18):
+        x0 = rng.randint(0, w - 100)
+        y0 = rng.randint(0, h - 100)
+        bw = rng.randint(w // 12, w // 3)
+        bh = rng.randint(h // 12, h // 3)
+        col = (rng.randint(10, 250), rng.randint(10, 250), rng.randint(10, 250))
+        if rng.random() < 0.5:
+            draw.ellipse([x0, y0, x0 + bw, y0 + bh], fill=col)
+        else:
+            draw.rectangle([x0, y0, x0 + bw, y0 + bh], fill=col)
+
+    return img
+
+
+def simulate_color_grade_and_x_compress(
+    img: Image.Image,
+    brightness: float = 1.0,
+    contrast: float = 1.0,
+    saturation: float = 1.0,
+    rgb_scale=(1.0, 1.0, 1.0),
+) -> Image.Image:
+    """色味加工 + X 投稿時の 680px リサイズ & JPEG q75 再圧縮をシミュレート"""
+    out = ImageEnhance.Brightness(img).enhance(brightness)
+    out = ImageEnhance.Contrast(out).enhance(contrast)
+    out = ImageEnhance.Color(out).enhance(saturation)
+
+    # RGB 色温度・カラーバランス調整
+    r, g, b = out.split()
+    r = r.point(lambda v: min(255, max(0, int(v * rgb_scale[0]))))
+    g = g.point(lambda v: min(255, max(0, int(v * rgb_scale[1]))))
+    b = b.point(lambda v: min(255, max(0, int(v * rgb_scale[2]))))
+    out = Image.merge("RGB", (r, g, b))
+
+    # X の small サイズ (680px幅) + JPEG 圧縮
+    new_h = int(out.height * 680 / out.width)
+    out = out.resize((680, new_h), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    out.save(buf, format="JPEG", quality=75)
+    buf.seek(0)
+    return Image.open(buf).copy()
+
+
+class FakeR2:
+    """R2RestClient のインメモリモック（PUT / DELETE 回数を計測）"""
+
+    def __init__(self):
+        self.objects: dict[str, bytes] = {}
+        self.put_calls: list[str] = []
+        self.delete_calls: list[str] = []
+
+    def get_json(self, key: str, default):
+        if key not in self.objects:
+            return default
+        return json.loads(self.objects[key].decode("utf-8"))
+
+    def exists(self, key: str) -> bool:
+        return key in self.objects
+
+    def put_bytes(self, key: str, data: bytes, content_type: str):
+        self.objects[key] = data
+        self.put_calls.append(key)
+
+    def delete(self, key: str):
+        self.objects.pop(key, None)
+        self.delete_calls.append(key)
+
+
+class TestSyncCandidates(unittest.TestCase):
+    def test_color_grading_and_x_recompression_match(self):
+        """色味加工（暖色/寒色/高コントラスト/明暗）＋X圧縮でも確実に一致判定されること"""
+        base_scenes = [make_scene_image(seed) for seed in range(1, 7)]
+        archive = []
+        for idx, scene in enumerate(base_scenes[:4]):
+            # アーカイブ側は X に投稿された 680px JPEG 想定
+            posted = simulate_color_grade_and_x_compress(scene)
+            ph, dh = sc.compute_hashes(posted)
+            archive.append({
+                "tweet_id": f"1000{idx}",
+                "created_at": f"2026-06-0{idx+1}T00:00:00.000Z",
+                "text": "おはちょこ",
+                "phash": ph,
+                "dhash": dh,
+            })
+
+        # 投稿済み写真に対する各種色味加工バリエーション
+        variants = [
+            ("暖色＋明るめ", dict(brightness=1.18, contrast=1.12, saturation=1.25, rgb_scale=(1.12, 1.02, 0.88))),
+            ("寒色＋コントラスト強", dict(brightness=0.90, contrast=1.30, saturation=0.85, rgb_scale=(0.88, 1.00, 1.15))),
+            ("彩度高め＋暗め", dict(brightness=0.82, contrast=1.15, saturation=1.40, rgb_scale=(1.05, 0.96, 1.05))),
+            ("ほぼモノクロ寄り", dict(brightness=1.05, contrast=1.20, saturation=0.15, rgb_scale=(1.0, 1.0, 1.0))),
+        ]
+
+        for idx, (label, params) in enumerate(variants):
+            graded = simulate_color_grade_and_x_compress(base_scenes[idx], **params)
+            ph, dh = sc.compute_hashes(graded)
+            match = sc.find_best_archive_match(ph, dh, archive, phash_max=10, dhash_max=10)
+            self.assertIsNotNone(match)
+            self.assertTrue(
+                match["matched"],
+                f"{label} が未一致扱い: p={match['phash_dist']}, d={match['dhash_dist']}",
+            )
+            self.assertEqual(match["tweet_id"], f"1000{idx}")
+
+        # 未投稿シーン (seed 5, 6) は不一致になること
+        for scene in base_scenes[4:]:
+            ph, dh = sc.compute_hashes(scene)
+            match = sc.find_best_archive_match(ph, dh, archive, phash_max=10, dhash_max=10)
+            self.assertFalse(
+                match["matched"],
+                f"別画像が誤一致: p={match['phash_dist']}, d={match['dhash_dist']}",
+            )
+
+    def test_full_jpeg_preserves_resolution_and_thumbnail_scales(self):
+        """フル画像は解像度を落とさず JPEG 変換され、サムネイルは長辺 480px 以下になること"""
+        rgba = make_scene_image(42, size=(2560, 1440)).convert("RGBA")
+        full_bytes = sc.encode_full_jpeg(rgba, quality=92)
+        thumb_bytes = sc.encode_thumbnail_jpeg(rgba)
+
+        full_img = Image.open(io.BytesIO(full_bytes))
+        thumb_img = Image.open(io.BytesIO(thumb_bytes))
+
+        self.assertEqual(full_img.format, "JPEG")
+        self.assertEqual(full_img.size, (2560, 1440))  # 解像度維持！
+        self.assertEqual(thumb_img.format, "JPEG")
+        self.assertLessEqual(max(thumb_img.size), sc.THUMB_MAX_EDGE)
+        self.assertLess(len(thumb_bytes), len(full_bytes))
+
+    def test_sync_to_r2_diff_delete_dismissed_and_quota(self):
+        """R2 同期: 初回UP / 2回目重複PUT回避 / 投稿済み自動削除 / dismissed尊重 / 上限ガード"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cache_path = tmp_dir / "local_hashes.json"
+            photo_dir = tmp_dir / "photos"
+            photo_dir.mkdir()
+
+            for i in range(3):
+                img = make_scene_image(100 + i, size=(1280, 720))
+                img.save(photo_dir / f"vrc_{i}.png", format="PNG")
+
+            local_items = sc.scan_local_photos(photo_dir, cache_path)
+            self.assertEqual(len(local_items), 3)
+
+            r2 = FakeR2()
+
+            # 1回目同期: 3枚すべてアップロード
+            sc.sync_to_r2(local_items, r2, max_candidates=200, max_total_mb=500, jpeg_quality=92)
+            manifest = r2.get_json(sc.R2_MANIFEST_KEY, {})
+            self.assertEqual(manifest["count"], 3)
+            # 3枚 × (thumb + full) + manifest = 7 PUT
+            self.assertEqual(len(r2.put_calls), 7)
+            for item in manifest["items"]:
+                self.assertTrue(item["filename"].endswith(".jpg"))
+                self.assertEqual(item["width"], 1280)
+                self.assertEqual(item["height"], 720)
+
+            # 2回目同期（変更なし）: 画像の再 PUT は 0 回（manifest 1回のみ）
+            r2.put_calls.clear()
+            sc.sync_to_r2(local_items, r2, max_candidates=200, max_total_mb=500, jpeg_quality=92)
+            self.assertEqual(r2.put_calls, [sc.R2_MANIFEST_KEY])
+
+            # 1枚が投稿済みになり、もう1枚が /admin で手動除外されたケース
+            dismissed_id = local_items[1]["id"]
+            posted_id = local_items[0]["id"]
+            keep_id = local_items[2]["id"]
+            r2.put_bytes(
+                sc.R2_DISMISSED_KEY,
+                json.dumps({"ids": [dismissed_id]}).encode("utf-8"),
+                "application/json",
+            )
+            r2.put_calls.clear()
+            r2.delete_calls.clear()
+
+            # posted_id は照合で除外済みとして unposted には含めない
+            remaining_unposted = [x for x in local_items if x["id"] != posted_id]
+            sc.sync_to_r2(remaining_unposted, r2, max_candidates=200, max_total_mb=500, jpeg_quality=92)
+
+            manifest2 = r2.get_json(sc.R2_MANIFEST_KEY, {})
+            self.assertEqual([x["id"] for x in manifest2["items"]], [keep_id])
+            # posted と dismissed の thumb/full が自動削除されていること
+            self.assertIn(f"candidates/thumb/{posted_id}.jpg", r2.delete_calls)
+            self.assertIn(f"candidates/full/{posted_id}.jpg", r2.delete_calls)
+            self.assertIn(f"candidates/thumb/{dismissed_id}.jpg", r2.delete_calls)
+            self.assertIn(f"candidates/full/{dismissed_id}.jpg", r2.delete_calls)
+
+            # 上限枚数ガード (max_candidates=1)
+            r2_cap = FakeR2()
+            sc.sync_to_r2(local_items, r2_cap, max_candidates=1, max_total_mb=500, jpeg_quality=92)
+            self.assertEqual(r2_cap.get_json(sc.R2_MANIFEST_KEY, {})["count"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
