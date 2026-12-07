@@ -319,6 +319,31 @@ class TestSyncCandidates(unittest.TestCase):
             self.assertEqual([len(c) for c in clf.calls], [4, 1])
             self.assertEqual(len(passed3), 2)
 
+    def test_load_env_file_respects_existing_env(self):
+        """.env 読み込み: コメント/クォート/export対応・既存環境変数は上書きしないこと"""
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / "test.env"
+            env_path.write_text(
+                "# comment\n"
+                "TEST_OHATSUI_A=\"value_a\"\n"
+                "export TEST_OHATSUI_B='value_b'\n"
+                "TEST_OHATSUI_EMPTY=\n",
+                encoding="utf-8",
+            )
+            os.environ["TEST_OHATSUI_A"] = "already_set"
+            os.environ.pop("TEST_OHATSUI_B", None)
+            os.environ.pop("TEST_OHATSUI_EMPTY", None)
+            try:
+                self.assertTrue(sc.load_env_file(env_path))
+                self.assertEqual(os.environ["TEST_OHATSUI_A"], "already_set")
+                self.assertEqual(os.environ["TEST_OHATSUI_B"], "value_b")
+                self.assertNotIn("TEST_OHATSUI_EMPTY", os.environ)
+            finally:
+                os.environ.pop("TEST_OHATSUI_A", None)
+                os.environ.pop("TEST_OHATSUI_B", None)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

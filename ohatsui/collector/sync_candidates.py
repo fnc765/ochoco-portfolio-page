@@ -60,10 +60,38 @@ except ImportError as e:
     print("pip install pillow requests")
     sys.exit(1)
 
+DEFAULT_ENV_FILE = Path.home() / ".config" / "ohatsui-candidates.env"
 DEFAULT_SITE_URL = os.environ.get("OHATSUI_SITE_URL", "https://ochoco-portfolio.pages.dev").rstrip("/")
 DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 R2_BUCKET = os.environ.get("OHATSUI_R2_BUCKET", "ohatui-images")
+
+
+def load_env_file(path: Path) -> bool:
+    """
+    KEY=VALUE 形式の .env ファイルを読み込み、未設定の環境変数のみ補完する。
+    既存の環境変数（コマンドライン指定等）は上書きしない。
+    """
+    if not path.is_file():
+        return False
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if val and not os.environ.get(key):
+            os.environ[key] = val
+    return True
 R2_CANDIDATES_PREFIX = "candidates/"
 R2_MANIFEST_KEY = f"{R2_CANDIDATES_PREFIX}manifest.json"
 R2_DISMISSED_KEY = f"{R2_CANDIDATES_PREFIX}dismissed.json"
@@ -906,9 +934,18 @@ def sync_to_r2(
 
 def main():
     parser = argparse.ArgumentParser(description="おはつい未投稿候補 照合・R2同期スクリプト")
-    parser.add_argument("--dir", required=True, help="ローカルの候補写真フォルダパス")
+    parser.add_argument(
+        "--env-file",
+        default=str(DEFAULT_ENV_FILE),
+        help=f"設定(.env)ファイルパス (既定: {DEFAULT_ENV_FILE})",
+    )
+    parser.add_argument(
+        "--dir",
+        default=None,
+        help="ローカルの候補写真フォルダパス（省略時は環境変数/.env の OHATSUI_PHOTO_DIR を使用）",
+    )
     parser.add_argument("--recursive", action="store_true", help="サブフォルダも再帰スキャンする")
-    parser.add_argument("--site-url", default=DEFAULT_SITE_URL, help=f"おはついアーカイブURL (既定: {DEFAULT_SITE_URL})")
+    parser.add_argument("--site-url", default=None, help=f"おはついアーカイブURL (既定: {DEFAULT_SITE_URL})")
     parser.add_argument("--cache-dir", default=str(Path.home() / ".cache" / "ohatsui-candidates"), help="ハッシュキャッシュ保存先")
     parser.add_argument("--phash-max", type=int, default=10, help="pHash 一致判定しきい値 (既定: 10)")
     parser.add_argument("--dhash-max", type=int, default=10, help="dHash 一致判定しきい値 (既定: 10)")
@@ -930,7 +967,7 @@ def main():
     )
     parser.add_argument(
         "--gemini-model",
-        default=DEFAULT_GEMINI_MODEL,
+        default=None,
         help=f"ソロ判定に使う Gemini モデル (既定: {DEFAULT_GEMINI_MODEL})",
     )
     parser.add_argument(
@@ -951,14 +988,28 @@ def main():
 
     args = parser.parse_args()
 
+    # .env 読み込み（明示的に設定済みの環境変数は上書きしない）
+    env_path = Path(args.env_file).expanduser()
+    if load_env_file(env_path):
+        print(f"[config] 設定ファイル読み込み: {env_path}")
+
+    photo_dir_str = args.dir or os.environ.get("OHATSUI_PHOTO_DIR", "").strip()
+    if not photo_dir_str:
+        print("エラー: --dir または OHATSUI_PHOTO_DIR（~/.config/ohatsui-candidates.env）を指定してください")
+        sys.exit(1)
+
+    site_url = (args.site_url or os.environ.get("OHATSUI_SITE_URL") or DEFAULT_SITE_URL).rstrip("/")
+    gemini_model = args.gemini_model or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+    r2_bucket = os.environ.get("OHATSUI_R2_BUCKET") or R2_BUCKET
+
     cache_dir = Path(args.cache_dir)
     archive_items = sync_archive_hashes(
-        site_url=args.site_url.rstrip("/"),
+        site_url=site_url,
         cache_path=cache_dir / "archive_hashes.json",
         recent_days=args.recent_days,
     )
     local_items = scan_local_photos(
-        photo_dir=Path(args.dir),
+        photo_dir=Path(photo_dir_str).expanduser(),
         cache_path=cache_dir / "local_hashes.json",
         recursive=args.recursive,
     )
@@ -992,22 +1043,22 @@ def main():
 
         ref_images, ref_sig = load_reference_images(
             ref_paths=args.ref_image,
-            site_url=args.site_url.rstrip("/"),
+            site_url=site_url,
             archive_items=archive_items,
             ref_cache_dir=cache_dir / "ref_images",
         )
-        classifier = GeminiSoloClassifier(api_key=gemini_key, model=args.gemini_model)
+        classifier = GeminiSoloClassifier(api_key=gemini_key, model=gemini_model)
         unposted, solo_excluded = filter_solo_self_candidates(
             unposted=unposted,
             classifier=classifier,
             ref_images=ref_images,
             ref_sig=ref_sig,
-            model=args.gemini_model,
+            model=gemini_model,
             cache_path=cache_dir / "solo_cache.json",
             batch_size=args.solo_batch_size,
             recheck=args.recheck_solo,
         )
-        print(f"=== ソロ判定結果 (Gemini: {args.gemini_model}) ===")
+        print(f"=== ソロ判定結果 (Gemini: {gemini_model}) ===")
         print(f"本人ソロ採用: {len(unposted)} 枚 | ソロ判定除外: {len(solo_excluded)} 枚")
 
     if args.dry_run:
@@ -1053,7 +1104,7 @@ def main():
     r2 = R2RestClient(
         api_token=api_token,
         account_id=os.environ.get("CF_ACCOUNT_ID", "").strip() or None,
-        bucket=R2_BUCKET,
+        bucket=r2_bucket,
     )
     print(f"[R2] 接続完了 (account={r2.account_id[:8]}..., bucket={r2.bucket})")
 
