@@ -232,6 +232,118 @@ class TestSyncCandidates(unittest.TestCase):
             sc.sync_to_r2(local_items, r2_cap, max_candidates=1, max_total_mb=500, jpeg_quality=92)
             self.assertEqual(r2_cap.get_json(sc.R2_MANIFEST_KEY, {})["count"], 1)
 
+    def test_solo_filter_batching_cache_and_strict_consistency(self):
+        """ソロ判定: バッチ処理 / 本人ソロのみ採用 / 2回目キャッシュヒット(API呼び出し0回) / 参照画像変更時再判定"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            photo_dir = tmp_dir / "photos"
+            photo_dir.mkdir()
+
+            for i in range(5):
+                make_scene_image(200 + i, size=(640, 360)).save(photo_dir / f"shot_{i}.png", format="PNG")
+
+            local_items = sc.scan_local_photos(photo_dir, tmp_dir / "local_hashes.json")
+            self.assertEqual(len(local_items), 5)
+
+            # 参照画像を1枚用意
+            ref_path = tmp_dir / "ref.png"
+            make_scene_image(999, size=(640, 360)).save(ref_path, format="PNG")
+            ref_blobs, ref_sig = sc.load_reference_images(
+                ref_paths=[str(ref_path)],
+                site_url="https://example.invalid",
+                archive_items=[],
+                ref_cache_dir=tmp_dir / "refs",
+            )
+            self.assertEqual(len(ref_blobs), 1)
+            self.assertEqual(len(ref_sig), 12)
+
+            # 0番目: 本人ソロ, 1番目: 2ショット, 2番目: 他人ソロ, 3番目: ミスショット, 4番目: 本人ソロ
+            expected_by_id = {
+                local_items[0]["id"]: {"avatar_count": 1, "matches_self": True, "is_solo_self": True, "reason": "本人ソロ"},
+                local_items[1]["id"]: {"avatar_count": 2, "matches_self": True, "is_solo_self": False, "reason": "2ショット"},
+                local_items[2]["id"]: {"avatar_count": 1, "matches_self": False, "is_solo_self": False, "reason": "別アバターのソロ"},
+                local_items[3]["id"]: {"avatar_count": 0, "matches_self": False, "is_solo_self": False, "reason": "ミスショット"},
+                local_items[4]["id"]: {"avatar_count": 1, "matches_self": True, "is_solo_self": True, "reason": "本人ソロ"},
+            }
+
+            class FakeClassifier:
+                def __init__(self):
+                    self.calls = []
+
+                def classify_batch(self, ref_images, batch):
+                    self.calls.append([cid for cid, _ in batch])
+                    return {cid: expected_by_id[cid] for cid, _ in batch}
+
+            clf = FakeClassifier()
+            cache_path = tmp_dir / "solo_cache.json"
+
+            # 1回目: batch_size=2 なので 5枚 -> 3回のAPI呼び出し (2, 2, 1)
+            passed, excluded = sc.filter_solo_self_candidates(
+                unposted=local_items,
+                classifier=clf,
+                ref_images=ref_blobs,
+                ref_sig=ref_sig,
+                model="gemini-2.5-flash",
+                cache_path=cache_path,
+                batch_size=2,
+            )
+            self.assertEqual([len(c) for c in clf.calls], [2, 2, 1])
+            self.assertEqual({x["id"] for x in passed}, {local_items[0]["id"], local_items[4]["id"]})
+            self.assertEqual(len(excluded), 3)
+
+            # 2回目: 全件キャッシュヒット -> API 呼び出し 0 回！
+            clf.calls.clear()
+            passed2, excluded2 = sc.filter_solo_self_candidates(
+                unposted=local_items,
+                classifier=clf,
+                ref_images=ref_blobs,
+                ref_sig=ref_sig,
+                model="gemini-2.5-flash",
+                cache_path=cache_path,
+                batch_size=2,
+            )
+            self.assertEqual(clf.calls, [])
+            self.assertEqual({x["id"] for x in passed2}, {local_items[0]["id"], local_items[4]["id"]})
+            self.assertEqual(len(excluded2), 3)
+
+            # 参照画像が変わったら再判定が走ること
+            passed3, _ = sc.filter_solo_self_candidates(
+                unposted=local_items,
+                classifier=clf,
+                ref_images=ref_blobs,
+                ref_sig="different123",
+                model="gemini-2.5-flash",
+                cache_path=cache_path,
+                batch_size=4,
+            )
+            self.assertEqual([len(c) for c in clf.calls], [4, 1])
+            self.assertEqual(len(passed3), 2)
+
+    def test_load_env_file_respects_existing_env(self):
+        """.env 読み込み: コメント/クォート/export対応・既存環境変数は上書きしないこと"""
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / "test.env"
+            env_path.write_text(
+                "# comment\n"
+                "TEST_OHATSUI_A=\"value_a\"\n"
+                "export TEST_OHATSUI_B='value_b'\n"
+                "TEST_OHATSUI_EMPTY=\n",
+                encoding="utf-8",
+            )
+            os.environ["TEST_OHATSUI_A"] = "already_set"
+            os.environ.pop("TEST_OHATSUI_B", None)
+            os.environ.pop("TEST_OHATSUI_EMPTY", None)
+            try:
+                self.assertTrue(sc.load_env_file(env_path))
+                self.assertEqual(os.environ["TEST_OHATSUI_A"], "already_set")
+                self.assertEqual(os.environ["TEST_OHATSUI_B"], "value_b")
+                self.assertNotIn("TEST_OHATSUI_EMPTY", os.environ)
+            finally:
+                os.environ.pop("TEST_OHATSUI_A", None)
+                os.environ.pop("TEST_OHATSUI_B", None)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

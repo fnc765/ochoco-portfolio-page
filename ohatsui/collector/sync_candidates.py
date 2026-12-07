@@ -23,6 +23,9 @@
 
   3. よく使うオプション:
      --recursive          サブフォルダも対象にする
+     --solo-only          Gemini API で「本人ソロ写真」だけに絞り込む (要 GEMINI_API_KEY)
+     --ref-image PATH     本人アバター参照画像（複数指定可、省略時はアーカイブ最新3枚を自動使用）
+     --gemini-model NAME  使用する Gemini モデル (既定: gemini-3.5-flash)
      --phash-max 10       pHash ハミング距離しきい値 (既定: 10)
      --dhash-max 10       dHash ハミング距離しきい値 (既定: 10)
      --max-candidates 200 R2 に保持する未投稿候補の上限枚数 (既定: 200)
@@ -32,6 +35,7 @@
 """
 
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -56,8 +60,38 @@ except ImportError as e:
     print("pip install pillow requests")
     sys.exit(1)
 
+DEFAULT_ENV_FILE = Path.home() / ".config" / "ohatsui-candidates.env"
 DEFAULT_SITE_URL = os.environ.get("OHATSUI_SITE_URL", "https://ochoco-portfolio.pages.dev").rstrip("/")
+DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 R2_BUCKET = os.environ.get("OHATSUI_R2_BUCKET", "ohatui-images")
+
+
+def load_env_file(path: Path) -> bool:
+    """
+    KEY=VALUE 形式の .env ファイルを読み込み、未設定の環境変数のみ補完する。
+    既存の環境変数（コマンドライン指定等）は上書きしない。
+    """
+    if not path.is_file():
+        return False
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if val and not os.environ.get(key):
+            os.environ[key] = val
+    return True
 R2_CANDIDATES_PREFIX = "candidates/"
 R2_MANIFEST_KEY = f"{R2_CANDIDATES_PREFIX}manifest.json"
 R2_DISMISSED_KEY = f"{R2_CANDIDATES_PREFIX}dismissed.json"
@@ -280,7 +314,8 @@ def sync_archive_hashes(site_url: str, cache_path: Path, recent_days: int | None
     cache = load_json_cache(cache_path)
 
     print(f"[archive] ツイート一覧を取得中: {site_url}/api/tweets")
-    resp = requests.get(f"{site_url}/api/tweets", timeout=30)
+    session = requests.Session()
+    resp = session.get(f"{site_url}/api/tweets", timeout=30)
     resp.raise_for_status()
     tweets = resp.json()
     if not isinstance(tweets, list):
@@ -308,7 +343,7 @@ def sync_archive_hashes(site_url: str, cache_path: Path, recent_days: int | None
 
         img_url = f"{site_url}/api/image/{tid}"
         try:
-            r = requests.get(img_url, timeout=30)
+            r = session.get(img_url, timeout=30)
             if not r.ok:
                 failed += 1
                 continue
@@ -489,6 +524,290 @@ class R2RestClient:
 
 
 # ──────────────────────────────────────
+# Gemini API による「本人ソロ写真」判定フィルタ（無料枠対応・結果キャッシュ付き）
+# ──────────────────────────────────────
+
+SOLO_PROMPT = (
+    "あなたはVRChatの写真選別アシスタントです。\n"
+    "最初に提示する REFERENCE 画像は、ユーザー本人のVRChatアバターです"
+    "（服装・髪飾り・照明・背景は写真ごとに変わることがありますが、顔立ち・髪色・特徴的な眼鏡や耳などが手掛かりです）。\n"
+    "次に提示する各 CANDIDATE 画像（id付き）について、以下の基準で厳密に判定し JSON 配列のみを返してください。\n"
+    "1. avatar_count: 画像内に写っている3Dアバター（人物）の人数。0, 1, 2... の整数。\n"
+    "   ※壁の絵・看板・落書きなどの2Dイラストや手書き文字は人数に含めない。\n"
+    "   ※顔や体の一部が見切れていても、本人以外の別アバターが一緒に写っていれば2人以上とする。\n"
+    "2. matches_self: REFERENCE画像と同一の本人アバターが写っているか（true/false）。"
+    "別人アバターのみが写っている場合は必ず false。\n"
+    "3. is_solo_self: 以下のすべてを満たす場合のみ true：\n"
+    "   - avatar_count がちょうど 1 である（2ショット・集合写真・0人は false）\n"
+    "   - matches_self が true である（他人のソロ写真は false）\n"
+    "   - 風景のみ、ペン文字メッセージのみ、壁や床のミスショットではない\n"
+    "4. reason: 15文字以内の簡潔な日本語理由（例: 本人ソロ, 2ショット, 別アバターのソロ, ペン文字のみ, ミスショット）。"
+)
+
+SOLO_RESPONSE_SCHEMA = {
+    "type": "ARRAY",
+    "items": {
+        "type": "OBJECT",
+        "properties": {
+            "id": {"type": "STRING"},
+            "avatar_count": {"type": "INTEGER"},
+            "matches_self": {"type": "BOOLEAN"},
+            "is_solo_self": {"type": "BOOLEAN"},
+            "reason": {"type": "STRING"},
+        },
+        "required": ["id", "avatar_count", "matches_self", "is_solo_self", "reason"],
+    },
+}
+
+
+def load_reference_images(
+    ref_paths: list[str] | None,
+    site_url: str,
+    archive_items: list[dict],
+    ref_cache_dir: Path,
+    auto_count: int = 3,
+) -> tuple[list[bytes], str]:
+    """
+    本人アバター判定用の参照画像（480px JPEGバイト列）とキャッシュ署名ハッシュを返す。
+    --ref-image が未指定なら、アーカイブの最新 auto_count 件を自動で取得・キャッシュする。
+    """
+    ref_blobs: list[bytes] = []
+    sig_parts: list[str] = []
+
+    if ref_paths:
+        for raw_p in ref_paths:
+            p = Path(raw_p)
+            if not p.is_file():
+                raise FileNotFoundError(f"参照画像が見つかりません: {p}")
+            img = _load_normalized_image(p)
+            thumb = encode_thumbnail_jpeg(img)
+            ref_blobs.append(thumb)
+            sig_parts.append(hashlib.sha256(thumb).hexdigest()[:12])
+        print(f"[solo] 手動指定の参照画像を読み込み: {len(ref_blobs)} 枚")
+    else:
+        sorted_arch = sorted(archive_items, key=lambda x: x.get("created_at", ""), reverse=True)
+        ref_cache_dir.mkdir(parents=True, exist_ok=True)
+        session = requests.Session()
+        for item in sorted_arch:
+            if len(ref_blobs) >= auto_count:
+                break
+            tid = str(item.get("tweet_id") or "")
+            if not tid:
+                continue
+            cached_file = ref_cache_dir / f"{tid}.jpg"
+            try:
+                if cached_file.is_file():
+                    raw = cached_file.read_bytes()
+                else:
+                    r = session.get(f"{site_url}/api/image/{tid}", timeout=30)
+                    ct = (r.headers.get("Content-Type") or "").lower()
+                    if not r.ok or "svg" in ct or not ct.startswith("image/"):
+                        continue
+                    img = _load_normalized_image(io.BytesIO(r.content))
+                    raw = encode_thumbnail_jpeg(img)
+                    cached_file.write_bytes(raw)
+                ref_blobs.append(raw)
+                sig_parts.append(tid)
+            except Exception as e:
+                print(f"  [solo] 参照画像取得スキップ ({tid}): {type(e).__name__}: {e}")
+        print(f"[solo] アーカイブ最新投稿から参照画像を自動取得: {len(ref_blobs)} 枚")
+
+    if not ref_blobs:
+        raise RuntimeError("参照画像を用意できませんでした。--ref-image で本人のアバター写真を1枚以上指定してください。")
+
+    ref_sig = hashlib.sha256(",".join(sorted(sig_parts)).encode("utf-8")).hexdigest()[:12]
+    return ref_blobs, ref_sig
+
+
+class GeminiSoloClassifier:
+    """Gemini REST API を使って候補画像が本人ソロかどうかをバッチ判定する"""
+
+    def __init__(self, api_key: str, model: str = DEFAULT_GEMINI_MODEL, max_retries: int = 3):
+        self.api_key = api_key
+        self.model = model
+        self.max_retries = max_retries
+        self.session = requests.Session()
+        self.session.headers.update({
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        })
+
+    def classify_batch(
+        self,
+        ref_images: list[bytes],
+        batch: list[tuple[str, bytes]],
+    ) -> dict[str, dict]:
+        parts: list[dict] = [{"text": SOLO_PROMPT}]
+
+        for idx, ref_bytes in enumerate(ref_images, 1):
+            parts.append({"text": f"REFERENCE_{idx} (本人アバターの例):"})
+            parts.append({
+                "inlineData": {
+                    "mimeType": "image/jpeg",
+                    "data": base64.b64encode(ref_bytes).decode("ascii"),
+                }
+            })
+
+        for cid, cand_bytes in batch:
+            parts.append({"text": f"CANDIDATE id={cid}:"})
+            parts.append({
+                "inlineData": {
+                    "mimeType": "image/jpeg",
+                    "data": base64.b64encode(cand_bytes).decode("ascii"),
+                }
+            })
+
+        payload = {
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {
+                "temperature": 0,
+                "responseMimeType": "application/json",
+                "responseSchema": SOLO_RESPONSE_SCHEMA,
+            },
+        }
+        url = f"{GEMINI_API_BASE}/{self.model}:generateContent"
+
+        resp = None
+        for attempt in range(self.max_retries + 1):
+            resp = self.session.post(url, json=payload, timeout=90)
+            if resp.status_code in (429, 503) and attempt < self.max_retries:
+                retry_after = resp.headers.get("Retry-After")
+                try:
+                    wait_sec = float(retry_after) if retry_after else 10.0 * (2 ** attempt)
+                except ValueError:
+                    wait_sec = 10.0 * (2 ** attempt)
+                wait_sec = min(max(wait_sec, 5.0), 60.0)
+                print(f"  [solo] レート制限 ({resp.status_code}) -> {wait_sec:.0f}秒待機して再試行...")
+                time.sleep(wait_sec)
+                continue
+            break
+
+        if resp is None or not resp.ok:
+            status = resp.status_code if resp is not None else "N/A"
+            body = resp.text[:300] if resp is not None else ""
+            raise RuntimeError(f"Gemini API エラー (HTTP {status}): {body}")
+
+        data = resp.json()
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise RuntimeError(f"Gemini API レスポンスに candidates がありません: {str(data)[:200]}")
+
+        text_parts = [
+            p.get("text", "")
+            for p in (candidates[0].get("content") or {}).get("parts") or []
+            if isinstance(p, dict) and p.get("text")
+        ]
+        raw_json = "".join(text_parts).strip()
+        parsed = json.loads(raw_json)
+        if not isinstance(parsed, list):
+            raise RuntimeError(f"Gemini API の JSON が配列ではありません: {raw_json[:200]}")
+
+        valid_ids = {cid for cid, _ in batch}
+        results: dict[str, dict] = {}
+        for row in parsed:
+            if not isinstance(row, dict):
+                continue
+            cid = str(row.get("id") or "")
+            if cid not in valid_ids:
+                continue
+            avatar_count = int(row.get("avatar_count", 0))
+            matches_self = bool(row.get("matches_self", False))
+            # 条件を厳密に整合させる
+            is_solo_self = bool(row.get("is_solo_self", False)) and avatar_count == 1 and matches_self
+            results[cid] = {
+                "avatar_count": avatar_count,
+                "matches_self": matches_self,
+                "is_solo_self": is_solo_self,
+                "reason": str(row.get("reason") or "")[:40],
+            }
+        return results
+
+
+def filter_solo_self_candidates(
+    unposted: list[dict],
+    classifier: GeminiSoloClassifier,
+    ref_images: list[bytes],
+    ref_sig: str,
+    model: str,
+    cache_path: Path,
+    batch_size: int = 4,
+    recheck: bool = False,
+) -> tuple[list[dict], list[dict]]:
+    """
+    未投稿候補から「本人ソロ写真」だけを抽出する（判定結果はローカルに永続キャッシュ）。
+    戻り値: (本人ソロ採用リスト, 除外リスト)
+    """
+    cache = {} if recheck else load_json_cache(cache_path)
+
+    def _cache_key(cid: str) -> str:
+        return f"{cid}:{model}:{ref_sig}"
+
+    pending: list[dict] = []
+    cached_hits = 0
+    for item in unposted:
+        ck = _cache_key(item["id"])
+        if ck in cache:
+            cached_hits += 1
+        else:
+            pending.append(item)
+
+    print(
+        f"[solo] 判定対象 {len(unposted)} 枚 (キャッシュ済: {cached_hits} 枚 / 新規API判定: {len(pending)} 枚, "
+        f"model={model}, batch={batch_size})"
+    )
+
+    step = max(1, batch_size)
+    for start in range(0, len(pending), step):
+        chunk = pending[start : start + step]
+        batch_payload: list[tuple[str, bytes]] = []
+        for item in chunk:
+            try:
+                img = _load_normalized_image(item["abs_path"])
+                batch_payload.append((item["id"], encode_thumbnail_jpeg(img)))
+            except Exception as e:
+                print(f"  [solo] 画像読み込み失敗 ({item['filename']}): {type(e).__name__}: {e}")
+
+        if not batch_payload:
+            continue
+
+        batch_no = start // step + 1
+        total_batches = (len(pending) + step - 1) // step
+        print(f"  [solo] Gemini 判定中... ({batch_no}/{total_batches}: {len(batch_payload)} 枚)")
+
+        batch_results = classifier.classify_batch(ref_images, batch_payload)
+        for cid, _ in batch_payload:
+            if cid in batch_results:
+                cache[_cache_key(cid)] = batch_results[cid]
+            else:
+                print(f"  [solo] 警告: レスポンスに {cid} が含まれませんでした（未キャッシュのまま除外）")
+
+        save_json_cache(cache_path, cache)
+        if start + step < len(pending):
+            time.sleep(1.0)
+
+    solo_passed: list[dict] = []
+    solo_excluded: list[dict] = []
+    for item in unposted:
+        res = cache.get(_cache_key(item["id"]))
+        if res:
+            item["solo_result"] = res
+            if res.get("is_solo_self"):
+                solo_passed.append(item)
+            else:
+                solo_excluded.append(item)
+        else:
+            item["solo_result"] = {
+                "avatar_count": -1,
+                "matches_self": False,
+                "is_solo_self": False,
+                "reason": "判定取得失敗",
+            }
+            solo_excluded.append(item)
+
+    return solo_passed, solo_excluded
+
+
+# ──────────────────────────────────────
 # 同期処理
 # ──────────────────────────────────────
 
@@ -615,9 +934,18 @@ def sync_to_r2(
 
 def main():
     parser = argparse.ArgumentParser(description="おはつい未投稿候補 照合・R2同期スクリプト")
-    parser.add_argument("--dir", required=True, help="ローカルの候補写真フォルダパス")
+    parser.add_argument(
+        "--env-file",
+        default=str(DEFAULT_ENV_FILE),
+        help=f"設定(.env)ファイルパス (既定: {DEFAULT_ENV_FILE})",
+    )
+    parser.add_argument(
+        "--dir",
+        default=None,
+        help="ローカルの候補写真フォルダパス（省略時は環境変数/.env の OHATSUI_PHOTO_DIR を使用）",
+    )
     parser.add_argument("--recursive", action="store_true", help="サブフォルダも再帰スキャンする")
-    parser.add_argument("--site-url", default=DEFAULT_SITE_URL, help=f"おはついアーカイブURL (既定: {DEFAULT_SITE_URL})")
+    parser.add_argument("--site-url", default=None, help=f"おはついアーカイブURL (既定: {DEFAULT_SITE_URL})")
     parser.add_argument("--cache-dir", default=str(Path.home() / ".cache" / "ohatsui-candidates"), help="ハッシュキャッシュ保存先")
     parser.add_argument("--phash-max", type=int, default=10, help="pHash 一致判定しきい値 (既定: 10)")
     parser.add_argument("--dhash-max", type=int, default=10, help="dHash 一致判定しきい値 (既定: 10)")
@@ -626,6 +954,33 @@ def main():
     parser.add_argument("--max-total-mb", type=float, default=500.0, help="R2 候補合計サイズ上限 MB (既定: 500)")
     parser.add_argument("--jpeg-quality", type=int, default=92, help="フル画像 JPEG 品質 1-95 (既定: 92、解像度は維持)")
     parser.add_argument("--include-dismissed", action="store_true", help="管理画面で手動除外した候補も再度対象にする")
+    parser.add_argument(
+        "--solo-only",
+        action="store_true",
+        help="Gemini API (無料枠) を使い、参照画像と同一アバターのソロ写真だけに絞り込む (要 GEMINI_API_KEY)",
+    )
+    parser.add_argument(
+        "--ref-image",
+        action="append",
+        default=[],
+        help="本人アバターの参照画像パス（複数指定可。省略時はアーカイブ最新3枚を自動使用）",
+    )
+    parser.add_argument(
+        "--gemini-model",
+        default=None,
+        help=f"ソロ判定に使う Gemini モデル (既定: {DEFAULT_GEMINI_MODEL})",
+    )
+    parser.add_argument(
+        "--solo-batch-size",
+        type=int,
+        default=4,
+        help="Gemini 1リクエストあたりまとめて判定する画像枚数 (既定: 4)",
+    )
+    parser.add_argument(
+        "--recheck-solo",
+        action="store_true",
+        help="ソロ判定キャッシュを無視して全未投稿候補を再判定する",
+    )
 
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="照合結果のみ表示（R2 への変更なし）")
@@ -633,14 +988,28 @@ def main():
 
     args = parser.parse_args()
 
+    # .env 読み込み（明示的に設定済みの環境変数は上書きしない）
+    env_path = Path(args.env_file).expanduser()
+    if load_env_file(env_path):
+        print(f"[config] 設定ファイル読み込み: {env_path}")
+
+    photo_dir_str = args.dir or os.environ.get("OHATSUI_PHOTO_DIR", "").strip()
+    if not photo_dir_str:
+        print("エラー: --dir または OHATSUI_PHOTO_DIR（~/.config/ohatsui-candidates.env）を指定してください")
+        sys.exit(1)
+
+    site_url = (args.site_url or os.environ.get("OHATSUI_SITE_URL") or DEFAULT_SITE_URL).rstrip("/")
+    gemini_model = args.gemini_model or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+    r2_bucket = os.environ.get("OHATSUI_R2_BUCKET") or R2_BUCKET
+
     cache_dir = Path(args.cache_dir)
     archive_items = sync_archive_hashes(
-        site_url=args.site_url.rstrip("/"),
+        site_url=site_url,
         cache_path=cache_dir / "archive_hashes.json",
         recent_days=args.recent_days,
     )
     local_items = scan_local_photos(
-        photo_dir=Path(args.dir),
+        photo_dir=Path(photo_dir_str).expanduser(),
         cache_path=cache_dir / "local_hashes.json",
         recursive=args.recursive,
     )
@@ -664,6 +1033,34 @@ def main():
     print(f"\n=== 照合結果 (pHash<={args.phash_max}, dHash<={args.dhash_max}) ===")
     print(f"ローカル画像: {len(local_items)} 枚 | 投稿済み: {len(posted)} 枚 | 未投稿候補: {len(unposted)} 枚")
 
+    solo_excluded: list[dict] = []
+    if args.solo_only and unposted:
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not gemini_key:
+            print("エラー: --solo-only を使うには環境変数 GEMINI_API_KEY の設定が必要です")
+            print("Google AI Studio (https://aistudio.google.com/apikey) で無料 API キーを取得してください。")
+            sys.exit(1)
+
+        ref_images, ref_sig = load_reference_images(
+            ref_paths=args.ref_image,
+            site_url=site_url,
+            archive_items=archive_items,
+            ref_cache_dir=cache_dir / "ref_images",
+        )
+        classifier = GeminiSoloClassifier(api_key=gemini_key, model=gemini_model)
+        unposted, solo_excluded = filter_solo_self_candidates(
+            unposted=unposted,
+            classifier=classifier,
+            ref_images=ref_images,
+            ref_sig=ref_sig,
+            model=gemini_model,
+            cache_path=cache_dir / "solo_cache.json",
+            batch_size=args.solo_batch_size,
+            recheck=args.recheck_solo,
+        )
+        print(f"=== ソロ判定結果 (Gemini: {gemini_model}) ===")
+        print(f"本人ソロ採用: {len(unposted)} 枚 | ソロ判定除外: {len(solo_excluded)} 枚")
+
     if args.dry_run:
         print("\n--- 投稿済みと判定された画像 ---")
         for item in posted[:30]:
@@ -675,13 +1072,27 @@ def main():
         if len(posted) > 30:
             print(f"  ... 他 {len(posted) - 30} 枚")
 
-        print("\n--- 未投稿候補（最も近い過去画像との距離も参考表示） ---")
+        header = "--- 未投稿・本人ソロ候補 ---" if args.solo_only else "--- 未投稿候補（最も近い過去画像との距離も参考表示） ---"
+        print(f"\n{header}")
         for item in unposted[:30]:
             m = item["best_match"]
             near = f"最近傍: {m['created_at'][:10]} [p={m['phash_dist']}, d={m['dhash_dist']}]" if m else "アーカイブなし"
-            print(f"  [未] {item['filename']} ({item['width']}x{item['height']}) | {near}")
+            sr = item.get("solo_result")
+            solo_info = f" | 判定: {sr['reason']}" if sr else ""
+            print(f"  [未] {item['filename']} ({item['width']}x{item['height']}) | {near}{solo_info}")
         if len(unposted) > 30:
             print(f"  ... 他 {len(unposted) - 30} 枚")
+
+        if solo_excluded:
+            print("\n--- ソロ判定で除外された未投稿画像 ---")
+            for item in solo_excluded[:30]:
+                sr = item.get("solo_result") or {}
+                print(
+                    f"  [除外] {item['filename']} | 人数={sr.get('avatar_count', '?')}, "
+                    f"本人={sr.get('matches_self', '?')} | 理由: {sr.get('reason', '')}"
+                )
+            if len(solo_excluded) > 30:
+                print(f"  ... 他 {len(solo_excluded) - 30} 枚")
         return
 
     # --sync モード
@@ -693,7 +1104,7 @@ def main():
     r2 = R2RestClient(
         api_token=api_token,
         account_id=os.environ.get("CF_ACCOUNT_ID", "").strip() or None,
-        bucket=R2_BUCKET,
+        bucket=r2_bucket,
     )
     print(f"[R2] 接続完了 (account={r2.account_id[:8]}..., bucket={r2.bucket})")
 
