@@ -135,7 +135,7 @@
     .cand-controls select { width: auto; margin-bottom: 0; padding: 7px 10px; font-size: .88rem; }
     .cand-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
       gap: 12px;
     }
     .cand-card {
@@ -148,8 +148,8 @@
       box-shadow: 0 1px 3px rgba(0, 0, 0, .05);
     }
     .cand-card.has-similar {
-      border-color: #f0ad4e;
-      box-shadow: 0 1px 4px rgba(240, 173, 78, .28);
+      border: 2px solid #f0ad4e;
+      box-shadow: 0 2px 6px rgba(240, 173, 78, .28);
     }
     .cand-sim-badge {
       position: absolute;
@@ -169,6 +169,44 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    .cand-sim-compare {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      padding: 7px 8px;
+      background: #fff8e6;
+      border-top: 1px solid #f6d59b;
+      border-bottom: 1px solid #f6d59b;
+      cursor: pointer;
+    }
+    .cand-sim-compare:hover { background: #fff1cc; }
+    .cand-sim-posted-img {
+      width: 84px;
+      height: 56px;
+      object-fit: cover;
+      border-radius: 5px;
+      background: #e2d5bd;
+      flex: 0 0 auto;
+      display: block;
+    }
+    .cand-sim-compare-text {
+      min-width: 0;
+      flex: 1;
+      font-size: .72rem;
+      color: #6b4500;
+      line-height: 1.35;
+    }
+    .cand-sim-compare-title {
+      font-weight: 700;
+      color: #b85d00;
+      margin-bottom: 2px;
+    }
+    .cand-sim-compare-reason {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
     .cand-filter-label {
       display: inline-flex;
       align-items: center;
@@ -181,32 +219,44 @@
       white-space: nowrap;
     }
     .cand-filter-label input[type=checkbox] { width: auto; margin: 0; accent-color: #e67e00; }
+    .modal-compare-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+    .modal-compare-grid.side-by-side {
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    }
+    .modal-pane {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .modal-pane-label {
+      font-size: .78rem;
+      font-weight: 700;
+      color: #555;
+    }
+    .modal-pane-label.warn { color: #b85d00; }
     .modal-similar-box {
       display: none;
       background: #fff8e6;
       border: 1px solid #f0ad4e;
       border-radius: 8px;
       padding: 10px 12px;
-      gap: 12px;
+      gap: 8px;
       align-items: center;
+      justify-content: space-between;
     }
     .modal-similar-box.open { display: flex; flex-wrap: wrap; }
-    .modal-similar-thumb {
-      width: 120px;
-      height: 80px;
-      object-fit: cover;
-      border-radius: 6px;
-      background: #ddd;
-      flex: 0 0 auto;
-    }
     .modal-similar-info {
-      flex: 1 1 200px;
+      flex: 1 1 220px;
       font-size: .84rem;
       color: #6b4500;
       line-height: 1.5;
     }
     .modal-similar-title { font-weight: 700; margin-bottom: 2px; }
-    .modal-similar-link { color: #1da1f2; text-decoration: none; font-weight: 600; }
+    .modal-similar-link { color: #1da1f2; text-decoration: none; font-weight: 600; white-space: nowrap; }
     .modal-similar-link:hover { text-decoration: underline; }
     .cand-thumb-wrap {
       position: relative;
@@ -303,7 +353,7 @@
     .modal-close-btn { flex: 0 0 auto !important; }
   </style>
 </head>
-<body>
+<body class="wide">
   <h1>おはついアーカイブ — 管理</h1>
 
   <div class="token-box">
@@ -316,12 +366,34 @@
   </div>
 
   <div class="tabs" role="tablist">
-    <button type="button" class="tab-btn active" id="tab-register" role="tab" aria-selected="true" onclick="switchTab('register')">📝 手動登録</button>
-    <button type="button" class="tab-btn" id="tab-candidates" role="tab" aria-selected="false" onclick="switchTab('candidates')">📷 未投稿候補</button>
+    <button type="button" class="tab-btn active" id="tab-candidates" role="tab" aria-selected="true" onclick="switchTab('candidates')">📷 未投稿候補</button>
+    <button type="button" class="tab-btn" id="tab-register" role="tab" aria-selected="false" onclick="switchTab('register')">📝 手動登録</button>
   </div>
 
-  <!-- タブ1: 既存の手動登録フォーム -->
-  <section id="panel-register" class="tab-panel active">
+  <!-- タブ1: 未投稿おはつい候補ギャラリー（デフォルト表示） -->
+  <section id="panel-candidates" class="tab-panel active">
+    <div class="cand-toolbar">
+      <div class="cand-meta" id="cand-summary">トークンを入力して「読み込み」を押してください</div>
+      <div class="cand-controls">
+        <label class="cand-filter-label">
+          <input type="checkbox" id="cand-hide-similar" onchange="renderCandidates()">
+          類似投稿ありを隠す
+        </label>
+        <select id="cand-sort" onchange="renderCandidates()" aria-label="並び替え">
+          <option value="newest">撮影日 新しい順</option>
+          <option value="oldest">撮影日 古い順</option>
+          <option value="random">ランダム</option>
+        </select>
+        <button type="button" class="secondary" id="cand-reload-btn" onclick="loadCandidates()">読み込み</button>
+      </div>
+    </div>
+
+    <div id="cand-status"></div>
+    <div class="cand-grid" id="cand-grid"></div>
+  </section>
+
+  <!-- タブ2: 既存の手動登録フォーム -->
+  <section id="panel-register" class="tab-panel">
     <label for="tweet_url">ツイート URL <span style="color:#888">（例: https://x.com/ochoco0215/status/123456789）</span></label>
     <div class="row">
       <input type="url" id="tweet_url" placeholder="https://x.com/ochoco0215/status/...">
@@ -353,41 +425,29 @@
     <div id="result"></div>
   </section>
 
-  <!-- タブ2: 未投稿おはつい候補ギャラリー -->
-  <section id="panel-candidates" class="tab-panel">
-    <div class="cand-toolbar">
-      <div class="cand-meta" id="cand-summary">トークンを入力して「読み込み」を押してください</div>
-      <div class="cand-controls">
-        <label class="cand-filter-label">
-          <input type="checkbox" id="cand-hide-similar" onchange="renderCandidates()">
-          類似投稿ありを隠す
-        </label>
-        <select id="cand-sort" onchange="renderCandidates()" aria-label="並び替え">
-          <option value="newest">撮影日 新しい順</option>
-          <option value="oldest">撮影日 古い順</option>
-          <option value="random">ランダム</option>
-        </select>
-        <button type="button" class="secondary" id="cand-reload-btn" onclick="loadCandidates()">読み込み</button>
-      </div>
-    </div>
-
-    <div id="cand-status"></div>
-    <div class="cand-grid" id="cand-grid"></div>
-  </section>
-
   <!-- プレビューモーダル -->
   <div class="modal-backdrop" id="cand-modal" onclick="onModalBackdropClick(event)">
     <div class="modal-box" role="dialog" aria-modal="true" aria-label="候補画像プレビュー">
-      <div class="modal-img-wrap">
-        <img id="modal-img" alt="候補画像プレビュー">
+      <div class="modal-compare-grid" id="modal-compare-grid">
+        <div class="modal-pane">
+          <div class="modal-pane-label" id="modal-cand-label" style="display:none">未投稿候補</div>
+          <div class="modal-img-wrap">
+            <img id="modal-img" alt="候補画像プレビュー">
+          </div>
+        </div>
+        <div class="modal-pane" id="modal-posted-pane" style="display:none">
+          <div class="modal-pane-label warn" id="modal-posted-label">既に投稿済みの画像</div>
+          <div class="modal-img-wrap">
+            <img id="modal-similar-img" alt="似ている過去投稿画像">
+          </div>
+        </div>
       </div>
       <div class="modal-similar-box" id="modal-similar-box">
-        <img class="modal-similar-thumb" id="modal-similar-img" alt="似ている過去投稿画像">
         <div class="modal-similar-info">
           <div class="modal-similar-title" id="modal-similar-title"></div>
           <div id="modal-similar-desc"></div>
-          <a class="modal-similar-link" id="modal-similar-link" target="_blank" rel="noopener noreferrer">元の投稿を X で開く ↗</a>
         </div>
+        <a class="modal-similar-link" id="modal-similar-link" target="_blank" rel="noopener noreferrer">元の投稿を X で開く ↗</a>
       </div>
       <div class="modal-meta" id="modal-meta"></div>
       <div class="modal-buttons">
@@ -456,9 +516,11 @@
       }
     }
 
-    // #candidates ハッシュで直接「未投稿候補」タブを開けるようにする
+    // デフォルトは「未投稿候補」タブ（#register ハッシュ指定時のみ手動登録を開く）
     window.addEventListener('DOMContentLoaded', () => {
-      if (window.location.hash === '#candidates') {
+      if (window.location.hash === '#register') {
+        switchTab('register');
+      } else {
         switchTab('candidates');
       }
     });
@@ -733,10 +795,10 @@
 
         if (item.similar_posted) {
           const sim = item.similar_posted;
-          const dateShort = sim.created_at ? formatDateTimeJP(sim.created_at).slice(5, 10) : '';
+          const pct = typeof sim.similarity === 'number' ? ` ${sim.similarity}%` : '';
           const badge = document.createElement('span');
           badge.className = 'cand-sim-badge';
-          badge.textContent = dateShort ? `⚠️ ${dateShort}に類似投稿あり` : '⚠️ 既に上げているかも';
+          badge.textContent = `⚠️ 類似投稿あり${pct}`;
           badge.title = sim.reason || '類似する過去投稿が見つかりました';
           wrap.appendChild(badge);
         }
@@ -752,6 +814,41 @@
           ph.textContent = '読込中…';
           wrap.appendChild(ph);
           thumbObserver.observe(wrap);
+        }
+
+        // 類似投稿がある場合、カード上に既に投稿済みの実画像を直接表示してパッと見で比較できるようにする
+        let compareStrip = null;
+        if (item.similar_posted && /^\d+$/.test(String(item.similar_posted.tweet_id || ''))) {
+          const sim = item.similar_posted;
+          const tid = String(sim.tweet_id);
+          const dateShort = sim.created_at ? formatDateTimeJP(sim.created_at).slice(5, 10) : '';
+
+          compareStrip = document.createElement('div');
+          compareStrip.className = 'cand-sim-compare';
+          compareStrip.title = 'タップして並べて拡大比較';
+          compareStrip.addEventListener('click', () => openModal(item));
+
+          const postedImg = document.createElement('img');
+          postedImg.className = 'cand-sim-posted-img';
+          postedImg.src = `/api/image/${tid}`;
+          postedImg.alt = `${dateShort} の投稿済み画像`;
+          postedImg.loading = 'lazy';
+
+          const textWrap = document.createElement('div');
+          textWrap.className = 'cand-sim-compare-text';
+
+          const titleEl = document.createElement('div');
+          titleEl.className = 'cand-sim-compare-title';
+          titleEl.textContent = dateShort ? `投稿済 (${dateShort})` : '投稿済あり';
+
+          const reasonEl = document.createElement('div');
+          reasonEl.className = 'cand-sim-compare-reason';
+          reasonEl.textContent = sim.reason || '構図が類似しています';
+
+          textWrap.appendChild(titleEl);
+          textWrap.appendChild(reasonEl);
+          compareStrip.appendChild(postedImg);
+          compareStrip.appendChild(textWrap);
         }
 
         const info = document.createElement('div');
@@ -788,6 +885,7 @@
         actions.appendChild(delBtn);
 
         card.appendChild(wrap);
+        if (compareStrip) card.appendChild(compareStrip);
         card.appendChild(info);
         card.appendChild(actions);
         grid.appendChild(card);
@@ -915,7 +1013,11 @@
         `${item.filename || item.id}  |  ${item.width || '?'}×${item.height || '?'}  |  ` +
         `${formatBytes(item.full_bytes)}  |  撮影: ${formatDateTimeJP(item.taken_at)}${worldPart}`;
 
-      // 類似投稿あり警告＆比較表示
+      // 類似投稿あり警告＆横並び拡大比較表示
+      const compareGrid = document.getElementById('modal-compare-grid');
+      const candLabel = document.getElementById('modal-cand-label');
+      const postedPane = document.getElementById('modal-posted-pane');
+      const postedLabel = document.getElementById('modal-posted-label');
       const simBox = document.getElementById('modal-similar-box');
       const simImg = document.getElementById('modal-similar-img');
       const simTitle = document.getElementById('modal-similar-title');
@@ -924,12 +1026,20 @@
       const sim = item.similar_posted;
       if (sim && /^\d+$/.test(String(sim.tweet_id || ''))) {
         const tid = String(sim.tweet_id);
+        const dateFull = formatDateTimeJP(sim.created_at).slice(0, 10);
+        compareGrid.classList.add('side-by-side');
+        candLabel.style.display = 'block';
+        postedPane.style.display = 'flex';
+        postedLabel.textContent = `既に投稿済み (${dateFull})`;
         simImg.src = `/api/image/${tid}`;
-        simTitle.textContent = `⚠️ 既に上げているかも？（${formatDateTimeJP(sim.created_at).slice(0, 10)} の投稿と類似）`;
+        simTitle.textContent = `⚠️ 既に上げているかも？（${dateFull} の投稿と類似）`;
         simDesc.textContent = sim.reason || `類似度 ${sim.similarity ?? '?'}%`;
         simLink.href = `https://x.com/i/status/${tid}`;
         simBox.classList.add('open');
       } else {
+        compareGrid.classList.remove('side-by-side');
+        candLabel.style.display = 'none';
+        postedPane.style.display = 'none';
         simBox.classList.remove('open');
         simImg.removeAttribute('src');
       }
@@ -953,6 +1063,9 @@
       activeCandidate = null;
       document.getElementById('cand-modal').classList.remove('open');
       document.getElementById('modal-img').removeAttribute('src');
+      document.getElementById('modal-compare-grid').classList.remove('side-by-side');
+      document.getElementById('modal-cand-label').style.display = 'none';
+      document.getElementById('modal-posted-pane').style.display = 'none';
       document.getElementById('modal-similar-box').classList.remove('open');
       document.getElementById('modal-similar-img').removeAttribute('src');
     }
