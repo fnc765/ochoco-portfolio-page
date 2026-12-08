@@ -404,6 +404,64 @@ class TestSyncCandidates(unittest.TestCase):
             # 定期アーカイブ掃除 (126 + 1000 = 1126) で "archive" 発火
             self.assertEqual(ctrl.step(s2, now_mono=1126.0)[0], "archive")
 
+    def test_similar_posted_detects_retake_without_false_positive_on_time_only(self):
+        """類似構図検知: わずかな角度/目線違いの別テイクは警告し、同ワールド20秒差でも別構図なら警告しないこと"""
+        base = make_scene_image(77, size=(640, 360))
+        # わずかに構図をズラした別テイク（3%ほど平行移動）
+        retake = Image.new("RGB", base.size, (128, 128, 128))
+        retake.paste(base, (18, 6))
+        # 完全に別構図の写真（同じワールドで20秒後に撮影された想定）
+        other = make_scene_image(88, size=(640, 360))
+
+        ph_b, dh_b = sc.compute_hashes(base)
+        ph_r, dh_r = sc.compute_hashes(retake)
+        ph_o, dh_o = sc.compute_hashes(other)
+
+        posted_local = [{
+            "id": "aaaaaaaaaaaaaaaa",
+            "filename": "posted.png",
+            "taken_at": "2026-11-24T01:03:15Z",
+            "world_id": "wrld_same",
+            "phash": ph_b,
+            "dhash": dh_b,
+            "svec": sc.compute_struct_vec(base),
+            "best_match": {"tweet_id": "9001", "created_at": "2026-11-24T09:00:00Z", "matched": True},
+        }]
+        archive_items = [{
+            "tweet_id": "9001",
+            "created_at": "2026-11-24T09:00:00Z",
+            "phash": ph_b,
+            "dhash": dh_b,
+            "svec": sc.compute_struct_vec(base),
+        }]
+
+        cand_retake = {
+            "id": "bbbbbbbbbbbbbbbb",
+            "filename": "retake.png",
+            "taken_at": "2026-11-24T01:03:03Z",  # 12秒前
+            "world_id": "wrld_same",
+            "phash": ph_r,
+            "dhash": dh_r,
+            "svec": sc.compute_struct_vec(retake),
+        }
+        cand_other_same_world = {
+            "id": "cccccccccccccccc",
+            "filename": "other.png",
+            "taken_at": "2026-11-24T01:02:55Z",  # 20秒前・同ワールドだが別構図
+            "world_id": "wrld_same",
+            "phash": ph_o,
+            "dhash": dh_o,
+            "svec": sc.compute_struct_vec(other),
+        }
+
+        sim_retake = sc.find_similar_posted(cand_retake, posted_local, archive_items)
+        self.assertIsNotNone(sim_retake)
+        self.assertEqual(sim_retake["tweet_id"], "9001")
+        self.assertGreaterEqual(sim_retake["similarity"], 80)
+
+        sim_other = sc.find_similar_posted(cand_other_same_world, posted_local, archive_items)
+        self.assertIsNone(sim_other)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
