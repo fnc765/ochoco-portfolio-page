@@ -21,7 +21,10 @@
   2. 未投稿候補を R2 に同期:
      CF_API_TOKEN=xxx python sync_candidates.py --dir /path/to/photos --sync
 
-  3. よく使うオプション:
+  3. フォルダ監視で撮影ごとに自動判定＆R2同期:
+     python sync_candidates.py --recursive --solo-only --watch
+
+  4. よく使うオプション:
      --recursive          サブフォルダも対象にする
      --solo-only          Gemini API で「本人ソロ写真」だけに絞り込む (要 GEMINI_API_KEY)
      --ref-image PATH     本人アバター参照画像（複数指定可、省略時はアーカイブ最新3枚を自動使用）
@@ -41,6 +44,7 @@ import io
 import json
 import math
 import os
+import signal
 import sys
 import time
 from datetime import datetime, timezone
@@ -932,6 +936,328 @@ def sync_to_r2(
         print(f"容量上限により保留: {skipped_quota} 枚")
 
 
+# ──────────────────────────────────────
+# フォルダ監視 (--watch) — 軽量スキャン + デバウンス + 定期アーカイブ掃除
+# ──────────────────────────────────────
+
+
+def snapshot_photo_dir(photo_dir: Path, recursive: bool = False) -> dict[str, tuple[int, int]]:
+    """
+    画像ファイルの {相対パス: (mtime_ns, size)} スナップショットを高速に取得する。
+    月跨ぎの新規サブフォルダ（例: 2027-01/）も自動で追従する。
+    """
+    if not photo_dir.is_dir():
+        return {}
+    snap: dict[str, tuple[int, int]] = {}
+    iterator = photo_dir.rglob("*") if recursive else photo_dir.iterdir()
+    for p in iterator:
+        try:
+            if not p.is_file() or p.is_symlink():
+                continue
+            if p.suffix.lower() not in IMAGE_EXTENSIONS:
+                continue
+            st = p.stat()
+            snap[str(p.relative_to(photo_dir))] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+    return snap
+
+
+def diff_snapshots(
+    old: dict[str, tuple[int, int]],
+    new: dict[str, tuple[int, int]],
+) -> tuple[int, int, int]:
+    """(追加数, 削除数, 更新数) を返す"""
+    old_keys = set(old.keys())
+    new_keys = set(new.keys())
+    added = len(new_keys - old_keys)
+    removed = len(old_keys - new_keys)
+    modified = sum(1 for k in (old_keys & new_keys) if old[k] != new[k])
+    return added, removed, modified
+
+
+class WatchController:
+    """
+    --watch のデバウンス＆定期アーカイブ確認を管理するステートマシン（単体テスト可能）。
+    """
+
+    def __init__(
+        self,
+        initial_snapshot: dict[str, tuple[int, int]],
+        debounce_sec: float = 30.0,
+        archive_interval_sec: float = 10800.0,
+        retry_backoff_sec: float = 60.0,
+        now_mono: float = 0.0,
+    ):
+        self.observed_snapshot = dict(initial_snapshot)
+        self.debounce_sec = max(0.0, debounce_sec)
+        self.archive_interval_sec = max(0.0, archive_interval_sec)
+        self.retry_backoff_sec = max(5.0, retry_backoff_sec)
+
+        self.dirty = False
+        self.last_change_mono = now_mono
+        self.last_sync_mono = now_mono
+        self.next_retry_mono = 0.0
+
+    def step(self, current_snapshot: dict[str, tuple[int, int]], now_mono: float) -> tuple[str | None, tuple[int, int, int]]:
+        """
+        1ティック評価し、実行すべきトリガー理由を返す:
+          - ("change", (added, removed, modified)) -> ファイル変化がデバウンス完了した
+          - ("archive", (0, 0, 0))                 -> 定期アーカイブ掃除の時刻になった
+          - (None, diff)                           -> 待機中（diff が非ゼロなら新規変化検知）
+        """
+        diff = (0, 0, 0)
+        if current_snapshot != self.observed_snapshot:
+            diff = diff_snapshots(self.observed_snapshot, current_snapshot)
+            self.observed_snapshot = dict(current_snapshot)
+            self.dirty = True
+            self.last_change_mono = now_mono
+            self.next_retry_mono = 0.0
+
+        if self.dirty:
+            if now_mono >= self.next_retry_mono and (now_mono - self.last_change_mono) >= self.debounce_sec:
+                return "change", diff
+            return None, diff
+
+        if self.archive_interval_sec > 0 and (now_mono - self.last_sync_mono) >= self.archive_interval_sec:
+            return "archive", diff
+
+        return None, diff
+
+    def mark_success(self, now_mono: float):
+        self.dirty = False
+        self.last_sync_mono = now_mono
+        self.next_retry_mono = 0.0
+
+    def mark_failure(self, now_mono: float):
+        # 失敗時は dirty を維持してリトライ（フォルダ変化を見落とさない）
+        self.dirty = True
+        self.next_retry_mono = now_mono + self.retry_backoff_sec
+
+
+def _now_jst_str() -> str:
+    return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def run_sync_cycle(
+    args,
+    photo_dir: Path,
+    site_url: str,
+    gemini_model: str,
+    r2_bucket: str,
+    cache_dir: Path,
+    r2_client: R2RestClient | None = None,
+    do_sync: bool = False,
+) -> R2RestClient | None:
+    """1回分の照合・（任意でソロ判定）・（任意でR2同期）を実行する"""
+    archive_items = sync_archive_hashes(
+        site_url=site_url,
+        cache_path=cache_dir / "archive_hashes.json",
+        recent_days=args.recent_days,
+    )
+    local_items = scan_local_photos(
+        photo_dir=photo_dir,
+        cache_path=cache_dir / "local_hashes.json",
+        recursive=args.recursive,
+    )
+
+    posted = []
+    unposted = []
+    for item in local_items:
+        match = find_best_archive_match(
+            item["phash"],
+            item["dhash"],
+            archive_items,
+            phash_max=args.phash_max,
+            dhash_max=args.dhash_max,
+        )
+        item["best_match"] = match
+        if match and match["matched"]:
+            posted.append(item)
+        else:
+            unposted.append(item)
+
+    print(f"\n=== 照合結果 (pHash<={args.phash_max}, dHash<={args.dhash_max}) ===")
+    print(f"ローカル画像: {len(local_items)} 枚 | 投稿済み: {len(posted)} 枚 | 未投稿候補: {len(unposted)} 枚")
+
+    solo_excluded: list[dict] = []
+    if args.solo_only and unposted:
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not gemini_key:
+            raise RuntimeError(
+                "--solo-only を使うには環境変数 GEMINI_API_KEY の設定が必要です "
+                "(https://aistudio.google.com/apikey)"
+            )
+
+        ref_images, ref_sig = load_reference_images(
+            ref_paths=args.ref_image,
+            site_url=site_url,
+            archive_items=archive_items,
+            ref_cache_dir=cache_dir / "ref_images",
+        )
+        classifier = GeminiSoloClassifier(api_key=gemini_key, model=gemini_model)
+        unposted, solo_excluded = filter_solo_self_candidates(
+            unposted=unposted,
+            classifier=classifier,
+            ref_images=ref_images,
+            ref_sig=ref_sig,
+            model=gemini_model,
+            cache_path=cache_dir / "solo_cache.json",
+            batch_size=args.solo_batch_size,
+            recheck=args.recheck_solo,
+        )
+        print(f"=== ソロ判定結果 (Gemini: {gemini_model}) ===")
+        print(f"本人ソロ採用: {len(unposted)} 枚 | ソロ判定除外: {len(solo_excluded)} 枚")
+
+    if not do_sync:
+        print("\n--- 投稿済みと判定された画像 ---")
+        for item in posted[:30]:
+            m = item["best_match"]
+            print(
+                f"  [済] {item['filename']} -> tweet {m['tweet_id']} ({m['created_at'][:10]}) "
+                f"[p={m['phash_dist']}, d={m['dhash_dist']}]"
+            )
+        if len(posted) > 30:
+            print(f"  ... 他 {len(posted) - 30} 枚")
+
+        header = "--- 未投稿・本人ソロ候補 ---" if args.solo_only else "--- 未投稿候補（最も近い過去画像との距離も参考表示） ---"
+        print(f"\n{header}")
+        for item in unposted[:30]:
+            m = item["best_match"]
+            near = f"最近傍: {m['created_at'][:10]} [p={m['phash_dist']}, d={m['dhash_dist']}]" if m else "アーカイブなし"
+            sr = item.get("solo_result")
+            solo_info = f" | 判定: {sr['reason']}" if sr else ""
+            print(f"  [未] {item['filename']} ({item['width']}x{item['height']}) | {near}{solo_info}")
+        if len(unposted) > 30:
+            print(f"  ... 他 {len(unposted) - 30} 枚")
+
+        if solo_excluded:
+            print("\n--- ソロ判定で除外された未投稿画像 ---")
+            for item in solo_excluded[:30]:
+                sr = item.get("solo_result") or {}
+                print(
+                    f"  [除外] {item['filename']} | 人数={sr.get('avatar_count', '?')}, "
+                    f"本人={sr.get('matches_self', '?')} | 理由: {sr.get('reason', '')}"
+                )
+            if len(solo_excluded) > 30:
+                print(f"  ... 他 {len(solo_excluded) - 30} 枚")
+        return r2_client
+
+    if r2_client is None:
+        api_token = os.environ.get("CF_API_TOKEN", "").strip()
+        if not api_token:
+            raise RuntimeError("環境変数 CF_API_TOKEN が未設定です")
+        r2_client = R2RestClient(
+            api_token=api_token,
+            account_id=os.environ.get("CF_ACCOUNT_ID", "").strip() or None,
+            bucket=r2_bucket,
+        )
+        print(f"[R2] 接続完了 (account={r2_client.account_id[:8]}..., bucket={r2_client.bucket})")
+
+    sync_to_r2(
+        unposted=unposted,
+        r2=r2_client,
+        max_candidates=args.max_candidates,
+        max_total_mb=args.max_total_mb,
+        jpeg_quality=args.jpeg_quality,
+        include_dismissed=args.include_dismissed,
+    )
+    return r2_client
+
+
+def watch_folder(
+    args,
+    photo_dir: Path,
+    site_url: str,
+    gemini_model: str,
+    r2_bucket: str,
+    cache_dir: Path,
+):
+    """フォルダを常時監視し、新着撮影時はデバウンス後に即同期、定時でアーカイブ掃除する"""
+    stop_flag = False
+
+    def _handle_stop(signum, _frame):
+        nonlocal stop_flag
+        print(f"\n[watch] シグナル {signum} を受信しました。安全に終了します...", flush=True)
+        stop_flag = True
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
+
+    # 起動時に必須設定の存在だけ事前検証
+    if not os.environ.get("CF_API_TOKEN", "").strip():
+        print("エラー: 環境変数 CF_API_TOKEN が未設定です", flush=True)
+        sys.exit(1)
+    if args.solo_only and not os.environ.get("GEMINI_API_KEY", "").strip():
+        print("エラー: --solo-only を使うには環境変数 GEMINI_API_KEY の設定が必要です", flush=True)
+        sys.exit(1)
+
+    print(
+        f"[watch] {_now_jst_str()} 監視開始: {photo_dir} "
+        f"(recursive={args.recursive}, solo_only={args.solo_only}, "
+        f"interval={args.watch_interval}s, debounce={args.watch_debounce}s, "
+        f"archive_check={args.watch_archive_interval}s)",
+        flush=True,
+    )
+
+    r2_client: R2RestClient | None = None
+    initial_snap = snapshot_photo_dir(photo_dir, recursive=args.recursive)
+    controller = WatchController(
+        initial_snapshot=initial_snap,
+        debounce_sec=args.watch_debounce,
+        archive_interval_sec=args.watch_archive_interval,
+        now_mono=time.monotonic(),
+    )
+
+    # 起動時に1回だけ差分同期を実行（停止中に撮った写真や投稿済み分を反映）
+    try:
+        print(f"[watch] {_now_jst_str()} 起動時チェックを実行...", flush=True)
+        r2_client = run_sync_cycle(
+            args, photo_dir, site_url, gemini_model, r2_bucket, cache_dir,
+            r2_client=r2_client, do_sync=True,
+        )
+        controller.mark_success(time.monotonic())
+        print(f"[watch] {_now_jst_str()} 待機中（新しい写真を監視しています）", flush=True)
+    except Exception as e:
+        print(f"[watch] {_now_jst_str()} 起動時同期エラー（後ほど自動再試行）: {type(e).__name__}: {e}", flush=True)
+        controller.mark_failure(time.monotonic())
+
+    poll_interval = max(1.0, float(args.watch_interval))
+    while not stop_flag:
+        time.sleep(poll_interval)
+        if stop_flag:
+            break
+
+        now_mono = time.monotonic()
+        current_snap = snapshot_photo_dir(photo_dir, recursive=args.recursive)
+        trigger, (added, removed, modified) = controller.step(current_snap, now_mono)
+
+        if added or removed or modified:
+            print(
+                f"[watch] {_now_jst_str()} フォルダ変化検知 (+{added} / -{removed} / ~{modified}) "
+                f"-> {args.watch_debounce:.0f}秒落ち着いたら同期します",
+                flush=True,
+            )
+
+        if trigger is None:
+            continue
+
+        reason_label = "新着/変更写真の自動同期" if trigger == "change" else "定期アーカイブ照合（投稿済み掃除）"
+        print(f"\n[watch] {_now_jst_str()} {reason_label} を開始...", flush=True)
+        try:
+            r2_client = run_sync_cycle(
+                args, photo_dir, site_url, gemini_model, r2_bucket, cache_dir,
+                r2_client=r2_client, do_sync=True,
+            )
+            controller.mark_success(time.monotonic())
+            print(f"[watch] {_now_jst_str()} 完了。引き続き監視します。", flush=True)
+        except Exception as e:
+            print(f"[watch] {_now_jst_str()} 同期エラー（60秒後に自動再試行）: {type(e).__name__}: {e}", flush=True)
+            controller.mark_failure(time.monotonic())
+
+    print(f"[watch] {_now_jst_str()} 監視を終了しました。", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description="おはつい未投稿候補 照合・R2同期スクリプト")
     parser.add_argument(
@@ -981,10 +1307,29 @@ def main():
         action="store_true",
         help="ソロ判定キャッシュを無視して全未投稿候補を再判定する",
     )
+    parser.add_argument(
+        "--watch-interval",
+        type=float,
+        default=5.0,
+        help="--watch のフォルダ監視間隔・秒 (既定: 5)",
+    )
+    parser.add_argument(
+        "--watch-debounce",
+        type=float,
+        default=30.0,
+        help="--watch で最後の撮影から同期開始までの待機秒数 (既定: 30)",
+    )
+    parser.add_argument(
+        "--watch-archive-interval",
+        type=float,
+        default=10800.0,
+        help="--watch で変化なし時にアーカイブ掃除する間隔・秒 (既定: 10800 = 3時間, 0で無効)",
+    )
 
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="照合結果のみ表示（R2 への変更なし）")
     mode.add_argument("--sync", action="store_true", help="未投稿候補を R2 に同期")
+    mode.add_argument("--watch", action="store_true", help="フォルダを常時監視し、新着撮影時に自動で判定＆R2同期")
 
     args = parser.parse_args()
 
@@ -998,124 +1343,24 @@ def main():
         print("エラー: --dir または OHATSUI_PHOTO_DIR（~/.config/ohatsui-candidates.env）を指定してください")
         sys.exit(1)
 
+    photo_dir = Path(photo_dir_str).expanduser()
     site_url = (args.site_url or os.environ.get("OHATSUI_SITE_URL") or DEFAULT_SITE_URL).rstrip("/")
     gemini_model = args.gemini_model or os.environ.get("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
     r2_bucket = os.environ.get("OHATSUI_R2_BUCKET") or R2_BUCKET
-
     cache_dir = Path(args.cache_dir)
-    archive_items = sync_archive_hashes(
-        site_url=site_url,
-        cache_path=cache_dir / "archive_hashes.json",
-        recent_days=args.recent_days,
-    )
-    local_items = scan_local_photos(
-        photo_dir=Path(photo_dir_str).expanduser(),
-        cache_path=cache_dir / "local_hashes.json",
-        recursive=args.recursive,
-    )
 
-    posted = []
-    unposted = []
-    for item in local_items:
-        match = find_best_archive_match(
-            item["phash"],
-            item["dhash"],
-            archive_items,
-            phash_max=args.phash_max,
-            dhash_max=args.dhash_max,
-        )
-        item["best_match"] = match
-        if match and match["matched"]:
-            posted.append(item)
-        else:
-            unposted.append(item)
-
-    print(f"\n=== 照合結果 (pHash<={args.phash_max}, dHash<={args.dhash_max}) ===")
-    print(f"ローカル画像: {len(local_items)} 枚 | 投稿済み: {len(posted)} 枚 | 未投稿候補: {len(unposted)} 枚")
-
-    solo_excluded: list[dict] = []
-    if args.solo_only and unposted:
-        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-        if not gemini_key:
-            print("エラー: --solo-only を使うには環境変数 GEMINI_API_KEY の設定が必要です")
-            print("Google AI Studio (https://aistudio.google.com/apikey) で無料 API キーを取得してください。")
-            sys.exit(1)
-
-        ref_images, ref_sig = load_reference_images(
-            ref_paths=args.ref_image,
-            site_url=site_url,
-            archive_items=archive_items,
-            ref_cache_dir=cache_dir / "ref_images",
-        )
-        classifier = GeminiSoloClassifier(api_key=gemini_key, model=gemini_model)
-        unposted, solo_excluded = filter_solo_self_candidates(
-            unposted=unposted,
-            classifier=classifier,
-            ref_images=ref_images,
-            ref_sig=ref_sig,
-            model=gemini_model,
-            cache_path=cache_dir / "solo_cache.json",
-            batch_size=args.solo_batch_size,
-            recheck=args.recheck_solo,
-        )
-        print(f"=== ソロ判定結果 (Gemini: {gemini_model}) ===")
-        print(f"本人ソロ採用: {len(unposted)} 枚 | ソロ判定除外: {len(solo_excluded)} 枚")
-
-    if args.dry_run:
-        print("\n--- 投稿済みと判定された画像 ---")
-        for item in posted[:30]:
-            m = item["best_match"]
-            print(
-                f"  [済] {item['filename']} -> tweet {m['tweet_id']} ({m['created_at'][:10]}) "
-                f"[p={m['phash_dist']}, d={m['dhash_dist']}]"
-            )
-        if len(posted) > 30:
-            print(f"  ... 他 {len(posted) - 30} 枚")
-
-        header = "--- 未投稿・本人ソロ候補 ---" if args.solo_only else "--- 未投稿候補（最も近い過去画像との距離も参考表示） ---"
-        print(f"\n{header}")
-        for item in unposted[:30]:
-            m = item["best_match"]
-            near = f"最近傍: {m['created_at'][:10]} [p={m['phash_dist']}, d={m['dhash_dist']}]" if m else "アーカイブなし"
-            sr = item.get("solo_result")
-            solo_info = f" | 判定: {sr['reason']}" if sr else ""
-            print(f"  [未] {item['filename']} ({item['width']}x{item['height']}) | {near}{solo_info}")
-        if len(unposted) > 30:
-            print(f"  ... 他 {len(unposted) - 30} 枚")
-
-        if solo_excluded:
-            print("\n--- ソロ判定で除外された未投稿画像 ---")
-            for item in solo_excluded[:30]:
-                sr = item.get("solo_result") or {}
-                print(
-                    f"  [除外] {item['filename']} | 人数={sr.get('avatar_count', '?')}, "
-                    f"本人={sr.get('matches_self', '?')} | 理由: {sr.get('reason', '')}"
-                )
-            if len(solo_excluded) > 30:
-                print(f"  ... 他 {len(solo_excluded) - 30} 枚")
+    if args.watch:
+        watch_folder(args, photo_dir, site_url, gemini_model, r2_bucket, cache_dir)
         return
 
-    # --sync モード
-    api_token = os.environ.get("CF_API_TOKEN", "").strip()
-    if not api_token:
-        print("エラー: 環境変数 CF_API_TOKEN が未設定です")
+    try:
+        run_sync_cycle(
+            args, photo_dir, site_url, gemini_model, r2_bucket, cache_dir,
+            do_sync=args.sync,
+        )
+    except RuntimeError as e:
+        print(f"エラー: {e}")
         sys.exit(1)
-
-    r2 = R2RestClient(
-        api_token=api_token,
-        account_id=os.environ.get("CF_ACCOUNT_ID", "").strip() or None,
-        bucket=r2_bucket,
-    )
-    print(f"[R2] 接続完了 (account={r2.account_id[:8]}..., bucket={r2.bucket})")
-
-    sync_to_r2(
-        unposted=unposted,
-        r2=r2,
-        max_candidates=args.max_candidates,
-        max_total_mb=args.max_total_mb,
-        jpeg_quality=args.jpeg_quality,
-        include_dismissed=args.include_dismissed,
-    )
 
 
 if __name__ == "__main__":

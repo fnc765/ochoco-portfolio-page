@@ -344,6 +344,66 @@ class TestSyncCandidates(unittest.TestCase):
                 os.environ.pop("TEST_OHATSUI_A", None)
                 os.environ.pop("TEST_OHATSUI_B", None)
 
+    def test_watch_controller_debounce_retry_and_periodic_archive(self):
+        """--watch 制御: 連写デバウンス / 失敗時バックオフ再試行 / 定期アーカイブ掃除 / 月跨ぎサブフォルダ検知"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            m1 = root / "2026-12"
+            m1.mkdir()
+            make_scene_image(1, size=(256, 144)).save(m1 / "a.png", format="PNG")
+
+            s0 = sc.snapshot_photo_dir(root, recursive=True)
+            self.assertEqual(set(s0.keys()), {"2026-12/a.png"})
+
+            ctrl = sc.WatchController(
+                initial_snapshot=s0,
+                debounce_sec=30.0,
+                archive_interval_sec=1000.0,
+                retry_backoff_sec=60.0,
+                now_mono=0.0,
+            )
+
+            # 変化なし -> トリガーなし
+            trig, diff = ctrl.step(s0, now_mono=10.0)
+            self.assertIsNone(trig)
+            self.assertEqual(diff, (0, 0, 0))
+
+            # 月跨ぎ新フォルダ (2027-01/) に1枚目撮影 -> デバウンス開始
+            m2 = root / "2027-01"
+            m2.mkdir()
+            make_scene_image(2, size=(256, 144)).save(m2 / "b.png", format="PNG")
+            s1 = sc.snapshot_photo_dir(root, recursive=True)
+            trig, diff = ctrl.step(s1, now_mono=20.0)
+            self.assertIsNone(trig)
+            self.assertEqual(diff, (1, 0, 0))
+
+            # 15秒後に連写で2枚目 -> デバウンスタイマー延長
+            make_scene_image(3, size=(256, 144)).save(m2 / "c.png", format="PNG")
+            s2 = sc.snapshot_photo_dir(root, recursive=True)
+            trig, diff = ctrl.step(s2, now_mono=35.0)
+            self.assertIsNone(trig)
+            self.assertEqual(diff, (1, 0, 0))
+
+            # まだ30秒未満 (35+20=55) -> 待機
+            trig, _ = ctrl.step(s2, now_mono=55.0)
+            self.assertIsNone(trig)
+
+            # 30秒経過 (35+30=65) -> まとめて1回だけ "change" 発火
+            trig, _ = ctrl.step(s2, now_mono=65.0)
+            self.assertEqual(trig, "change")
+
+            # もし同期失敗したら 60秒バックオフ後に自動再試行されること
+            ctrl.mark_failure(now_mono=65.0)
+            self.assertIsNone(ctrl.step(s2, now_mono=100.0)[0])
+            self.assertEqual(ctrl.step(s2, now_mono=126.0)[0], "change")
+
+            # 成功後は変化なし状態に戻る
+            ctrl.mark_success(now_mono=126.0)
+            self.assertIsNone(ctrl.step(s2, now_mono=500.0)[0])
+
+            # 定期アーカイブ掃除 (126 + 1000 = 1126) で "archive" 発火
+            self.assertEqual(ctrl.step(s2, now_mono=1126.0)[0], "archive")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
