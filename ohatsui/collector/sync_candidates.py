@@ -44,6 +44,7 @@ import io
 import json
 import math
 import os
+import re
 import signal
 import sys
 import time
@@ -58,7 +59,7 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
 
 try:
     import requests
-    from PIL import Image, ImageOps
+    from PIL import Image, ImageFilter, ImageOps
 except ImportError as e:
     print(f"必要なパッケージが不足しています: {e}")
     print("pip install pillow requests")
@@ -183,6 +184,175 @@ def compute_hashes(img: Image.Image) -> tuple[str, str]:
 def hamming_distance(hex_a: str, hex_b: str) -> int:
     """16進ハッシュ文字列どうしのハミング距離"""
     return (int(hex_a, 16) ^ int(hex_b, 16)).bit_count()
+
+
+def compute_struct_vec(img: Image.Image) -> list[int]:
+    """
+    ぼかした 16x16 グレースケールのゼロ平均・単位長ベクトル（-127..127 の整数配列）を返す。
+    カメラ角度や目線を少し調整した「同じ構図の別テイク」でも高い相関 (0.85〜0.98) を示す。
+    """
+    gray = img.convert("L")
+    blurred = gray.resize((32, 32), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(radius=1.5))
+    small = blurred.resize((16, 16), Image.Resampling.LANCZOS)
+    px = _gray_pixels(small)
+    mean = sum(px) / len(px)
+    centered = [v - mean for v in px]
+    norm = math.sqrt(sum(v * v for v in centered))
+    if norm <= 1e-6:
+        return [0] * 256
+    # 単位ベクトルの各要素はおよそ [-0.5, 0.5] 程度のため、250倍して [-127, 127] に量子化
+    return [max(-127, min(127, int(round((v / norm) * 250.0)))) for v in centered]
+
+
+def struct_similarity(vec_a: list[int] | None, vec_b: list[int] | None) -> float | None:
+    """構造ベクトルどうしのコサイン類似度 (-1.0〜1.0)"""
+    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+        return None
+    dot = 0
+    na = 0
+    nb = 0
+    for x, y in zip(vec_a, vec_b):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    if na == 0 or nb == 0:
+        return None
+    return dot / math.sqrt(na * nb)
+
+
+def extract_vrc_world(img: Image.Image) -> tuple[str | None, str | None]:
+    """VRChat PNG の XMP メタデータから (WorldID, WorldDisplayName) を抽出する"""
+    try:
+        xmp = img.info.get("XML:com.adobe.xmp") or img.info.get("xmp")
+        if not xmp:
+            return None, None
+        if isinstance(xmp, bytes):
+            xmp = xmp.decode("utf-8", errors="ignore")
+        wid_m = re.search(r"<vrc:WorldID>([^<]+)</vrc:WorldID>", xmp)
+        wname_m = re.search(r"<vrc:WorldDisplayName>([^<]+)</vrc:WorldDisplayName>", xmp)
+        wid = wid_m.group(1).strip() if wid_m else None
+        wname = wname_m.group(1).strip() if wname_m else None
+        return (wid or None), (wname or None)
+    except Exception:
+        return None, None
+
+
+def _parse_iso_ts(iso_str: str | None) -> float | None:
+    if not iso_str:
+        return None
+    try:
+        return datetime.fromisoformat(iso_str.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def _format_time_delta(dt_sec: float) -> str:
+    sec = int(round(dt_sec))
+    if sec < 60:
+        return f"{sec}秒差"
+    mins = sec // 60
+    if mins < 60:
+        return f"{mins}分差"
+    return f"{mins // 60}時間差"
+
+
+def find_similar_posted(
+    item: dict,
+    posted_local_items: list[dict],
+    archive_items: list[dict],
+    ncc_min: float = 0.84,
+    same_world_ncc_min: float = 0.78,
+    same_world_window_sec: float = 600.0,
+    phash_sim_max: int = 16,
+    dhash_sim_max: int = 16,
+) -> dict | None:
+    """
+    未投稿候補に対して「既に似た構図のおはついを上げているかも？」を判定する。
+    ※撮影時刻やワールド一致だけでは絶対に判定せず、必ず視覚的な構図類似 (NCC または pHash/dHash) を条件にする。
+    """
+    best = None
+    best_rank = -1.0
+
+    item_ts = _parse_iso_ts(item.get("taken_at"))
+    item_wid = item.get("world_id")
+    item_svec = item.get("svec")
+
+    # 1. ローカルに残っている投稿済み写真との比較（同じ構図の別テイク・ワールド情報も活用）
+    for p_item in posted_local_items:
+        pm = p_item.get("best_match")
+        if not pm:
+            continue
+        ph = hamming_distance(item["phash"], p_item["phash"])
+        dh = hamming_distance(item["dhash"], p_item["dhash"])
+        ncc = struct_similarity(item_svec, p_item.get("svec"))
+
+        same_world = bool(item_wid and p_item.get("world_id") and item_wid == p_item.get("world_id"))
+        p_ts = _parse_iso_ts(p_item.get("taken_at"))
+        dt_sec = abs(item_ts - p_ts) if (item_ts is not None and p_ts is not None) else None
+
+        is_similar = False
+        reason = ""
+        if ncc is not None and same_world and dt_sec is not None and dt_sec <= same_world_window_sec and ncc >= same_world_ncc_min:
+            is_similar = True
+            reason = f"同じ構図の別テイク ({_format_time_delta(dt_sec)}・類似度{int(round(ncc * 100))}%)"
+        elif ncc is not None and ncc >= ncc_min:
+            is_similar = True
+            if same_world and dt_sec is not None and dt_sec <= 3600:
+                reason = f"同じ構図の別テイク ({_format_time_delta(dt_sec)}・類似度{int(round(ncc * 100))}%)"
+            else:
+                reason = f"構図が類似 (類似度{int(round(ncc * 100))}%)"
+        elif (ph <= phash_sim_max and dh <= dhash_sim_max) or (ph + dh <= 30):
+            is_similar = True
+            sim_pct = int(round(ncc * 100)) if ncc is not None else max(0, 100 - int((ph + dh) * 1.5))
+            reason = f"構図が類似 (類似度{sim_pct}%)"
+
+        if is_similar:
+            rank = (ncc if ncc is not None else 0.75) + (0.05 if same_world else 0.0)
+            if rank > best_rank:
+                best_rank = rank
+                best = {
+                    "tweet_id": pm["tweet_id"],
+                    "created_at": pm.get("created_at", ""),
+                    "reason": reason,
+                    "similarity": int(round(ncc * 100)) if ncc is not None else max(0, 100 - int((ph + dh) * 1.5)),
+                    "phash_dist": ph,
+                    "dhash_dist": dh,
+                    "same_world": same_world,
+                }
+
+    # 2. アーカイブ全件との比較（ローカルに元ファイルが残っていない過去投稿の類似構図も検知）
+    for a_item in archive_items:
+        ph = hamming_distance(item["phash"], a_item["phash"])
+        dh = hamming_distance(item["dhash"], a_item["dhash"])
+        ncc = struct_similarity(item_svec, a_item.get("svec"))
+
+        is_similar = False
+        if ncc is not None and ncc >= ncc_min:
+            is_similar = True
+            sim_pct = int(round(ncc * 100))
+            reason = f"過去投稿と構図が類似 (類似度{sim_pct}%)"
+            rank = ncc
+        elif (ph <= phash_sim_max and dh <= dhash_sim_max) or (ph + dh <= 28):
+            is_similar = True
+            sim_pct = int(round(ncc * 100)) if ncc is not None else max(0, 100 - int((ph + dh) * 1.5))
+            reason = f"過去投稿と構図が類似 (類似度{sim_pct}%)"
+            rank = ncc if ncc is not None else (1.0 - (ph + dh) / 64.0)
+        else:
+            continue
+
+        if is_similar and rank > best_rank:
+            best_rank = rank
+            best = {
+                "tweet_id": a_item["tweet_id"],
+                "created_at": a_item.get("created_at", ""),
+                "reason": reason,
+                "similarity": sim_pct,
+                "phash_dist": ph,
+                "dhash_dist": dh,
+                "same_world": False,
+            }
+
+    return best
 
 
 def find_best_archive_match(
@@ -363,6 +533,7 @@ def sync_archive_hashes(site_url: str, cache_path: Path, recent_days: int | None
                 "tweet_id": tid,
                 "phash": ph,
                 "dhash": dh,
+                "svec": compute_struct_vec(img),
                 "created_at": t.get("created_at", ""),
                 "text": (t.get("text") or "")[:60],
             }
@@ -416,7 +587,13 @@ def scan_local_photos(photo_dir: Path, cache_path: Path, recursive: bool = False
         st = p.stat()
         cached = cache.get(rel)
 
-        if cached and cached.get("mtime_ns") == st.st_mtime_ns and cached.get("size") == st.st_size:
+        if (
+            cached
+            and cached.get("mtime_ns") == st.st_mtime_ns
+            and cached.get("size") == st.st_size
+            and "svec" in cached
+            and "world_id" in cached
+        ):
             entry = dict(cached)
             entry["abs_path"] = p
             results.append(entry)
@@ -425,6 +602,8 @@ def scan_local_photos(photo_dir: Path, cache_path: Path, recursive: bool = False
         try:
             img = _load_normalized_image(p)
             ph, dh = compute_hashes(img)
+            svec = compute_struct_vec(img)
+            world_id, world_name = extract_vrc_world(img)
             file_id = compute_file_id(p)
             taken_at = extract_taken_at(img, p)
             entry = {
@@ -438,6 +617,9 @@ def scan_local_photos(photo_dir: Path, cache_path: Path, recursive: bool = False
                 "taken_at": taken_at,
                 "phash": ph,
                 "dhash": dh,
+                "svec": svec,
+                "world_id": world_id,
+                "world_name": world_name,
             }
             cache[rel] = entry
             updated += 1
@@ -589,32 +771,51 @@ def load_reference_images(
             sig_parts.append(hashlib.sha256(thumb).hexdigest()[:12])
         print(f"[solo] 手動指定の参照画像を読み込み: {len(ref_blobs)} 枚")
     else:
-        sorted_arch = sorted(archive_items, key=lambda x: x.get("created_at", ""), reverse=True)
         ref_cache_dir.mkdir(parents=True, exist_ok=True)
-        session = requests.Session()
-        for item in sorted_arch:
-            if len(ref_blobs) >= auto_count:
-                break
-            tid = str(item.get("tweet_id") or "")
-            if not tid:
-                continue
-            cached_file = ref_cache_dir / f"{tid}.jpg"
+        pinned_file = ref_cache_dir / "auto_refs.json"
+        pinned_ids: list[str] = []
+        if pinned_file.is_file():
             try:
-                if cached_file.is_file():
-                    raw = cached_file.read_bytes()
-                else:
-                    r = session.get(f"{site_url}/api/image/{tid}", timeout=30)
-                    ct = (r.headers.get("Content-Type") or "").lower()
-                    if not r.ok or "svg" in ct or not ct.startswith("image/"):
-                        continue
-                    img = _load_normalized_image(io.BytesIO(r.content))
-                    raw = encode_thumbnail_jpeg(img)
-                    cached_file.write_bytes(raw)
-                ref_blobs.append(raw)
+                loaded = json.loads(pinned_file.read_text(encoding="utf-8"))
+                if isinstance(loaded.get("tweet_ids"), list):
+                    pinned_ids = [str(x) for x in loaded["tweet_ids"] if x]
+            except Exception:
+                pinned_ids = []
+
+        # 初回に選んだ自動参照画像を固定再利用する（毎日の新規投稿で solo_cache が全無効化されるのを防止）
+        if pinned_ids and all((ref_cache_dir / f"{tid}.jpg").is_file() for tid in pinned_ids):
+            for tid in pinned_ids:
+                ref_blobs.append((ref_cache_dir / f"{tid}.jpg").read_bytes())
                 sig_parts.append(tid)
-            except Exception as e:
-                print(f"  [solo] 参照画像取得スキップ ({tid}): {type(e).__name__}: {e}")
-        print(f"[solo] アーカイブ最新投稿から参照画像を自動取得: {len(ref_blobs)} 枚")
+            print(f"[solo] 固定キャッシュ済みの参照画像を使用: {len(ref_blobs)} 枚")
+        else:
+            sorted_arch = sorted(archive_items, key=lambda x: x.get("created_at", ""), reverse=True)
+            session = requests.Session()
+            for item in sorted_arch:
+                if len(ref_blobs) >= auto_count:
+                    break
+                tid = str(item.get("tweet_id") or "")
+                if not tid:
+                    continue
+                cached_file = ref_cache_dir / f"{tid}.jpg"
+                try:
+                    if cached_file.is_file():
+                        raw = cached_file.read_bytes()
+                    else:
+                        r = session.get(f"{site_url}/api/image/{tid}", timeout=30)
+                        ct = (r.headers.get("Content-Type") or "").lower()
+                        if not r.ok or "svg" in ct or not ct.startswith("image/"):
+                            continue
+                        img = _load_normalized_image(io.BytesIO(r.content))
+                        raw = encode_thumbnail_jpeg(img)
+                        cached_file.write_bytes(raw)
+                    ref_blobs.append(raw)
+                    sig_parts.append(tid)
+                except Exception as e:
+                    print(f"  [solo] 参照画像取得スキップ ({tid}): {type(e).__name__}: {e}")
+            if sig_parts:
+                save_json_cache(pinned_file, {"tweet_ids": sig_parts})
+            print(f"[solo] アーカイブ最新投稿から参照画像を自動取得・固定: {len(ref_blobs)} 枚")
 
     if not ref_blobs:
         raise RuntimeError("参照画像を用意できませんでした。--ref-image で本人のアバター写真を1枚以上指定してください。")
@@ -861,10 +1062,18 @@ def sync_to_r2(
                 continue
             total_bytes += est_size
             reused = dict(existing_items[cid])
-            # ローカルのファイル名や撮影日時が更新されていれば反映
+            # ローカルのファイル名・撮影日時・ワールド名・類似投稿警告が更新されていれば反映
             reused["filename"] = Path(item["filename"]).stem + ".jpg"
             reused["original_filename"] = item["filename"]
             reused["taken_at"] = item["taken_at"]
+            if item.get("world_name"):
+                reused["world_name"] = item["world_name"]
+            else:
+                reused.pop("world_name", None)
+            if item.get("similar_posted"):
+                reused["similar_posted"] = item["similar_posted"]
+            else:
+                reused.pop("similar_posted", None)
             new_manifest_items.append(reused)
             reused_count += 1
             continue
@@ -890,7 +1099,7 @@ def sync_to_r2(
         uploaded_count += 1
 
         download_name = Path(item["filename"]).stem + ".jpg"
-        new_manifest_items.append({
+        entry_meta = {
             "id": cid,
             "filename": download_name,
             "original_filename": item["filename"],
@@ -900,7 +1109,12 @@ def sync_to_r2(
             "full_bytes": len(full_bytes),
             "thumb_bytes": len(thumb_bytes),
             "uploaded_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        })
+        }
+        if item.get("world_name"):
+            entry_meta["world_name"] = item["world_name"]
+        if item.get("similar_posted"):
+            entry_meta["similar_posted"] = item["similar_posted"]
+        new_manifest_items.append(entry_meta)
         print(
             f"  [sync] ↑ {item['filename']} ({item['width']}x{item['height']}, "
             f"full={len(full_bytes)/1024:.0f}KB, thumb={len(thumb_bytes)/1024:.0f}KB)"
@@ -1109,6 +1323,21 @@ def run_sync_cycle(
         print(f"=== ソロ判定結果 (Gemini: {gemini_model}) ===")
         print(f"本人ソロ採用: {len(unposted)} 枚 | ソロ判定除外: {len(solo_excluded)} 枚")
 
+    # 未投稿候補に対して「既に似た構図を上げているかも？」を判定（視覚構図相関 + ワールド/時間差 + ハッシュ準一致）
+    similar_count = 0
+    for item in unposted:
+        sim = find_similar_posted(
+            item=item,
+            posted_local_items=posted,
+            archive_items=archive_items,
+            ncc_min=args.similar_ncc_min,
+        )
+        item["similar_posted"] = sim
+        if sim:
+            similar_count += 1
+    if similar_count:
+        print(f"[similar] 類似投稿あり警告: {similar_count} / {len(unposted)} 枚")
+
     if not do_sync:
         print("\n--- 投稿済みと判定された画像 ---")
         for item in posted[:30]:
@@ -1127,7 +1356,10 @@ def run_sync_cycle(
             near = f"最近傍: {m['created_at'][:10]} [p={m['phash_dist']}, d={m['dhash_dist']}]" if m else "アーカイブなし"
             sr = item.get("solo_result")
             solo_info = f" | 判定: {sr['reason']}" if sr else ""
-            print(f"  [未] {item['filename']} ({item['width']}x{item['height']}) | {near}{solo_info}")
+            sim = item.get("similar_posted")
+            sim_info = f" | ⚠️ 既に上げているかも: {sim['created_at'][:10]} ({sim['reason']})" if sim else ""
+            tag = "[類似⚠️]" if sim else "[未]"
+            print(f"  {tag} {item['filename']} ({item['width']}x{item['height']}) | {near}{solo_info}{sim_info}")
         if len(unposted) > 30:
             print(f"  ... 他 {len(unposted) - 30} 枚")
 
@@ -1275,6 +1507,12 @@ def main():
     parser.add_argument("--cache-dir", default=str(Path.home() / ".cache" / "ohatsui-candidates"), help="ハッシュキャッシュ保存先")
     parser.add_argument("--phash-max", type=int, default=10, help="pHash 一致判定しきい値 (既定: 10)")
     parser.add_argument("--dhash-max", type=int, default=10, help="dHash 一致判定しきい値 (既定: 10)")
+    parser.add_argument(
+        "--similar-ncc-min",
+        type=float,
+        default=0.84,
+        help="「既に上げているかも？」警告を出す構図相関 (NCC) しきい値 (既定: 0.84)",
+    )
     parser.add_argument("--recent-days", type=int, default=None, help="直近N日以内のみ照合（省略時は全件照合）")
     parser.add_argument("--max-candidates", type=int, default=200, help="R2 に置く未投稿候補の上限枚数 (既定: 200)")
     parser.add_argument("--max-total-mb", type=float, default=500.0, help="R2 候補合計サイズ上限 MB (既定: 500)")

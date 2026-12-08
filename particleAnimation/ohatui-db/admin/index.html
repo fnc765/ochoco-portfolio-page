@@ -147,6 +147,67 @@
       flex-direction: column;
       box-shadow: 0 1px 3px rgba(0, 0, 0, .05);
     }
+    .cand-card.has-similar {
+      border-color: #f0ad4e;
+      box-shadow: 0 1px 4px rgba(240, 173, 78, .28);
+    }
+    .cand-sim-badge {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      z-index: 2;
+      background: rgba(230, 126, 0, .92);
+      color: #fff;
+      font-size: .7rem;
+      font-weight: 700;
+      padding: 3px 7px;
+      border-radius: 5px;
+      line-height: 1.25;
+      pointer-events: none;
+      max-width: calc(100% - 12px);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cand-filter-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: .84rem;
+      color: #444;
+      cursor: pointer;
+      user-select: none;
+      margin-bottom: 0;
+      white-space: nowrap;
+    }
+    .cand-filter-label input[type=checkbox] { width: auto; margin: 0; accent-color: #e67e00; }
+    .modal-similar-box {
+      display: none;
+      background: #fff8e6;
+      border: 1px solid #f0ad4e;
+      border-radius: 8px;
+      padding: 10px 12px;
+      gap: 12px;
+      align-items: center;
+    }
+    .modal-similar-box.open { display: flex; flex-wrap: wrap; }
+    .modal-similar-thumb {
+      width: 120px;
+      height: 80px;
+      object-fit: cover;
+      border-radius: 6px;
+      background: #ddd;
+      flex: 0 0 auto;
+    }
+    .modal-similar-info {
+      flex: 1 1 200px;
+      font-size: .84rem;
+      color: #6b4500;
+      line-height: 1.5;
+    }
+    .modal-similar-title { font-weight: 700; margin-bottom: 2px; }
+    .modal-similar-link { color: #1da1f2; text-decoration: none; font-weight: 600; }
+    .modal-similar-link:hover { text-decoration: underline; }
     .cand-thumb-wrap {
       position: relative;
       width: 100%;
@@ -297,6 +358,10 @@
     <div class="cand-toolbar">
       <div class="cand-meta" id="cand-summary">トークンを入力して「読み込み」を押してください</div>
       <div class="cand-controls">
+        <label class="cand-filter-label">
+          <input type="checkbox" id="cand-hide-similar" onchange="renderCandidates()">
+          類似投稿ありを隠す
+        </label>
         <select id="cand-sort" onchange="renderCandidates()" aria-label="並び替え">
           <option value="newest">撮影日 新しい順</option>
           <option value="oldest">撮影日 古い順</option>
@@ -315,6 +380,14 @@
     <div class="modal-box" role="dialog" aria-modal="true" aria-label="候補画像プレビュー">
       <div class="modal-img-wrap">
         <img id="modal-img" alt="候補画像プレビュー">
+      </div>
+      <div class="modal-similar-box" id="modal-similar-box">
+        <img class="modal-similar-thumb" id="modal-similar-img" alt="似ている過去投稿画像">
+        <div class="modal-similar-info">
+          <div class="modal-similar-title" id="modal-similar-title"></div>
+          <div id="modal-similar-desc"></div>
+          <a class="modal-similar-link" id="modal-similar-link" target="_blank" rel="noopener noreferrer">元の投稿を X で開く ↗</a>
+        </div>
       </div>
       <div class="modal-meta" id="modal-meta"></div>
       <div class="modal-buttons">
@@ -601,14 +674,19 @@
         (sum, x) => sum + (x.full_bytes || 0) + (x.thumb_bytes || 0),
         0,
       );
+      const simCount = candidateItems.filter(x => x.similar_posted).length;
+      const simNote = simCount > 0 ? ` / うち類似あり ${simCount} 枚` : '';
       const updated = manifestUpdatedAt ? ` / 最終同期: ${formatDateTimeJP(manifestUpdatedAt)}` : '';
       document.getElementById('cand-summary').textContent =
-        `未投稿 ${candidateItems.length} 枚（R2使用: ${formatBytes(totalBytes)}）${updated}`;
+        `未投稿 ${candidateItems.length} 枚${simNote}（R2使用: ${formatBytes(totalBytes)}）${updated}`;
     }
 
     function getSortedCandidates() {
       const mode = document.getElementById('cand-sort').value;
-      const list = [...candidateItems];
+      const hideSimilar = document.getElementById('cand-hide-similar').checked;
+      const list = hideSimilar
+        ? candidateItems.filter(x => !x.similar_posted)
+        : [...candidateItems];
       if (mode === 'newest') {
         list.sort((a, b) => (b.taken_at || '').localeCompare(a.taken_at || ''));
       } else if (mode === 'oldest') {
@@ -645,13 +723,23 @@
 
       for (const item of items) {
         const card = document.createElement('div');
-        card.className = 'cand-card';
+        card.className = item.similar_posted ? 'cand-card has-similar' : 'cand-card';
         card.dataset.id = item.id;
 
         const wrap = document.createElement('div');
         wrap.className = 'cand-thumb-wrap';
         wrap.dataset.id = item.id;
         wrap.addEventListener('click', () => openModal(item));
+
+        if (item.similar_posted) {
+          const sim = item.similar_posted;
+          const dateShort = sim.created_at ? formatDateTimeJP(sim.created_at).slice(5, 10) : '';
+          const badge = document.createElement('span');
+          badge.className = 'cand-sim-badge';
+          badge.textContent = dateShort ? `⚠️ ${dateShort}に類似投稿あり` : '⚠️ 既に上げているかも';
+          badge.title = sim.reason || '類似する過去投稿が見つかりました';
+          wrap.appendChild(badge);
+        }
 
         if (thumbBlobUrls.has(item.id)) {
           const img = document.createElement('img');
@@ -739,7 +827,9 @@
         thumbBlobUrls.set(id, url);
         mountThumbImg(wrap, url, id);
       } catch {
-        wrap.textContent = '';
+        for (const el of wrap.querySelectorAll('img, .cand-thumb-placeholder')) {
+          el.remove();
+        }
         const err = document.createElement('span');
         err.className = 'cand-thumb-placeholder';
         err.textContent = '読込失敗';
@@ -748,7 +838,9 @@
     }
 
     function mountThumbImg(wrap, blobUrl, alt) {
-      wrap.textContent = '';
+      for (const el of wrap.querySelectorAll('img, .cand-thumb-placeholder')) {
+        el.remove();
+      }
       const img = document.createElement('img');
       img.src = blobUrl;
       img.alt = alt;
@@ -818,9 +910,29 @@
 
       // サムネがあれば即表示
       img.src = thumbBlobUrls.get(item.id) || '';
+      const worldPart = item.world_name ? `  |  ワールド: ${item.world_name}` : '';
       meta.textContent =
         `${item.filename || item.id}  |  ${item.width || '?'}×${item.height || '?'}  |  ` +
-        `${formatBytes(item.full_bytes)}  |  撮影: ${formatDateTimeJP(item.taken_at)}`;
+        `${formatBytes(item.full_bytes)}  |  撮影: ${formatDateTimeJP(item.taken_at)}${worldPart}`;
+
+      // 類似投稿あり警告＆比較表示
+      const simBox = document.getElementById('modal-similar-box');
+      const simImg = document.getElementById('modal-similar-img');
+      const simTitle = document.getElementById('modal-similar-title');
+      const simDesc = document.getElementById('modal-similar-desc');
+      const simLink = document.getElementById('modal-similar-link');
+      const sim = item.similar_posted;
+      if (sim && /^\d+$/.test(String(sim.tweet_id || ''))) {
+        const tid = String(sim.tweet_id);
+        simImg.src = `/api/image/${tid}`;
+        simTitle.textContent = `⚠️ 既に上げているかも？（${formatDateTimeJP(sim.created_at).slice(0, 10)} の投稿と類似）`;
+        simDesc.textContent = sim.reason || `類似度 ${sim.similarity ?? '?'}%`;
+        simLink.href = `https://x.com/i/status/${tid}`;
+        simBox.classList.add('open');
+      } else {
+        simBox.classList.remove('open');
+        simImg.removeAttribute('src');
+      }
 
       modal.classList.add('open');
 
@@ -841,6 +953,8 @@
       activeCandidate = null;
       document.getElementById('cand-modal').classList.remove('open');
       document.getElementById('modal-img').removeAttribute('src');
+      document.getElementById('modal-similar-box').classList.remove('open');
+      document.getElementById('modal-similar-img').removeAttribute('src');
     }
 
     function onModalBackdropClick(e) {
