@@ -462,6 +462,52 @@ class TestSyncCandidates(unittest.TestCase):
         sim_other = sc.find_similar_posted(cand_other_same_world, posted_local, archive_items)
         self.assertIsNone(sim_other)
 
+    def test_similar_posted_detects_lighting_inverted_retake(self):
+        """ライトON/OFFで被写体の明暗が反転した別テイクも輪郭相関(edgeNCC)で検知できること"""
+        # 背景は青い空、右側に被写体（暗い版 vs 明るい版）
+        def make_portrait(fg_color):
+            img = Image.new("RGB", (640, 360), (90, 120, 170))
+            d = ImageDraw.Draw(img)
+            # 山シルエット（左）
+            d.polygon([(0, 360), (0, 210), (140, 160), (280, 220), (360, 360)], fill=(35, 45, 70))
+            # アバター頭・体シルエット（右）
+            d.ellipse([360, 50, 560, 250], fill=fg_color)
+            d.rectangle([390, 240, 530, 360], fill=fg_color)
+            return img
+
+        dark_backlit = make_portrait((45, 40, 75))     # ライトOFF（空より暗い）
+        bright_lit = make_portrait((230, 225, 235))    # ライトON（空より明るい）
+
+        ph_l, dh_l = sc.compute_hashes(bright_lit)
+        ph_d, dh_d = sc.compute_hashes(dark_backlit)
+
+        posted_local = [{
+            "id": "1111111111111111",
+            "filename": "lit.png",
+            "taken_at": "2026-11-24T01:03:15Z",
+            "world_id": "wrld_lament",
+            "phash": ph_l,
+            "dhash": dh_l,
+            "svec": sc.compute_struct_vec(bright_lit),
+            "evec": sc.compute_edge_vec(bright_lit),
+            "best_match": {"tweet_id": "2125024218241016064", "created_at": "2026-11-24T00:00:00Z", "matched": True},
+        }]
+        cand_dark = {
+            "id": "2222222222222222",
+            "filename": "dark.png",
+            "taken_at": "2026-11-24T01:02:53Z",
+            "world_id": "wrld_lament",
+            "phash": ph_d,
+            "dhash": dh_d,
+            "svec": sc.compute_struct_vec(dark_backlit),
+            "evec": sc.compute_edge_vec(dark_backlit),
+        }
+
+        sim = sc.find_similar_posted(cand_dark, posted_local, [])
+        self.assertIsNotNone(sim)
+        self.assertEqual(sim["tweet_id"], "2125024218241016064")
+        self.assertIn("別テイク", sim["reason"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
