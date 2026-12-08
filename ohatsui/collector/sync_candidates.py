@@ -204,6 +204,24 @@ def compute_struct_vec(img: Image.Image) -> list[int]:
     return [max(-127, min(127, int(round((v / norm) * 250.0)))) for v in centered]
 
 
+def compute_edge_vec(img: Image.Image) -> list[int]:
+    """
+    輪郭強度（FIND_EDGES → ガウシアンぼかし → 16x16）のゼロ平均・単位長ベクトル。
+    VRChat のライト ON/OFF（逆光で暗い顔 vs ライトを当てた明るい顔）のように
+    明暗が反転してもシルエット・輪郭位置が一致していれば高い相関 (0.70〜0.97) を示す。
+    """
+    gray = img.convert("L").resize((128, 128), Image.Resampling.LANCZOS)
+    edges = gray.filter(ImageFilter.FIND_EDGES).filter(ImageFilter.GaussianBlur(radius=3.0))
+    small = edges.resize((16, 16), Image.Resampling.LANCZOS)
+    px = _gray_pixels(small)
+    mean = sum(px) / len(px)
+    centered = [v - mean for v in px]
+    norm = math.sqrt(sum(v * v for v in centered))
+    if norm <= 1e-6:
+        return [0] * 256
+    return [max(-127, min(127, int(round((v / norm) * 250.0)))) for v in centered]
+
+
 def struct_similarity(vec_a: list[int] | None, vec_b: list[int] | None) -> float | None:
     """構造ベクトルどうしのコサイン類似度 (-1.0〜1.0)"""
     if not vec_a or not vec_b or len(vec_a) != len(vec_b):
@@ -262,13 +280,16 @@ def find_similar_posted(
     archive_items: list[dict],
     ncc_min: float = 0.84,
     same_world_ncc_min: float = 0.78,
+    edge_ncc_min: float = 0.72,
+    same_world_edge_min: float = 0.64,
     same_world_window_sec: float = 600.0,
     phash_sim_max: int = 16,
     dhash_sim_max: int = 16,
 ) -> dict | None:
     """
     未投稿候補に対して「既に似た構図のおはついを上げているかも？」を判定する。
-    ※撮影時刻やワールド一致だけでは絶対に判定せず、必ず視覚的な構図類似 (NCC または pHash/dHash) を条件にする。
+    ※撮影時刻やワールド一致だけでは絶対に判定せず、必ず視覚的な構図類似
+      (輝度構造 NCC / 輪郭構造 edgeNCC / pHash・dHash) を条件にする。
     """
     best = None
     best_rank = -1.0
@@ -276,8 +297,9 @@ def find_similar_posted(
     item_ts = _parse_iso_ts(item.get("taken_at"))
     item_wid = item.get("world_id")
     item_svec = item.get("svec")
+    item_evec = item.get("evec")
 
-    # 1. ローカルに残っている投稿済み写真との比較（同じ構図の別テイク・ワールド情報も活用）
+    # 1. ローカルに残っている投稿済み写真との比較（同じ構図の別テイク・ライト変更・ワールド情報も活用）
     for p_item in posted_local_items:
         pm = p_item.get("best_match")
         if not pm:
@@ -285,36 +307,50 @@ def find_similar_posted(
         ph = hamming_distance(item["phash"], p_item["phash"])
         dh = hamming_distance(item["dhash"], p_item["dhash"])
         ncc = struct_similarity(item_svec, p_item.get("svec"))
+        encc = struct_similarity(item_evec, p_item.get("evec"))
 
         same_world = bool(item_wid and p_item.get("world_id") and item_wid == p_item.get("world_id"))
         p_ts = _parse_iso_ts(p_item.get("taken_at"))
         dt_sec = abs(item_ts - p_ts) if (item_ts is not None and p_ts is not None) else None
+        near_time = same_world and dt_sec is not None and dt_sec <= same_world_window_sec
+
+        # 輝度NCCと輪郭NCCのうち高い方を代表スコアにする
+        best_vis = max(
+            ncc if ncc is not None else -1.0,
+            encc if encc is not None else -1.0,
+        )
 
         is_similar = False
         reason = ""
-        if ncc is not None and same_world and dt_sec is not None and dt_sec <= same_world_window_sec and ncc >= same_world_ncc_min:
+        if near_time and (
+            (ncc is not None and ncc >= same_world_ncc_min)
+            or (encc is not None and encc >= same_world_edge_min)
+        ):
             is_similar = True
-            reason = f"同じ構図の別テイク ({_format_time_delta(dt_sec)}・類似度{int(round(ncc * 100))}%)"
-        elif ncc is not None and ncc >= ncc_min:
+            via_edge = (ncc is None or ncc < same_world_ncc_min) and encc is not None
+            label = "ライト/明るさ違いの別テイク" if via_edge else "同じ構図の別テイク"
+            reason = f"{label} ({_format_time_delta(dt_sec)}・類似度{int(round(best_vis * 100))}%)"
+        elif (ncc is not None and ncc >= ncc_min) or (encc is not None and encc >= edge_ncc_min):
             is_similar = True
             if same_world and dt_sec is not None and dt_sec <= 3600:
-                reason = f"同じ構図の別テイク ({_format_time_delta(dt_sec)}・類似度{int(round(ncc * 100))}%)"
+                reason = f"同じ構図の別テイク ({_format_time_delta(dt_sec)}・類似度{int(round(best_vis * 100))}%)"
             else:
-                reason = f"構図が類似 (類似度{int(round(ncc * 100))}%)"
+                reason = f"構図が類似 (類似度{int(round(best_vis * 100))}%)"
         elif (ph <= phash_sim_max and dh <= dhash_sim_max) or (ph + dh <= 30):
             is_similar = True
-            sim_pct = int(round(ncc * 100)) if ncc is not None else max(0, 100 - int((ph + dh) * 1.5))
+            sim_pct = int(round(best_vis * 100)) if best_vis > 0 else max(0, 100 - int((ph + dh) * 1.5))
             reason = f"構図が類似 (類似度{sim_pct}%)"
 
         if is_similar:
-            rank = (ncc if ncc is not None else 0.75) + (0.05 if same_world else 0.0)
+            sim_pct = int(round(best_vis * 100)) if best_vis > 0 else max(0, 100 - int((ph + dh) * 1.5))
+            rank = (best_vis if best_vis > 0 else 0.75) + (0.05 if same_world else 0.0)
             if rank > best_rank:
                 best_rank = rank
                 best = {
                     "tweet_id": pm["tweet_id"],
                     "created_at": pm.get("created_at", ""),
                     "reason": reason,
-                    "similarity": int(round(ncc * 100)) if ncc is not None else max(0, 100 - int((ph + dh) * 1.5)),
+                    "similarity": sim_pct,
                     "phash_dist": ph,
                     "dhash_dist": dh,
                     "same_world": same_world,
@@ -325,18 +361,23 @@ def find_similar_posted(
         ph = hamming_distance(item["phash"], a_item["phash"])
         dh = hamming_distance(item["dhash"], a_item["dhash"])
         ncc = struct_similarity(item_svec, a_item.get("svec"))
+        encc = struct_similarity(item_evec, a_item.get("evec"))
+        best_vis = max(
+            ncc if ncc is not None else -1.0,
+            encc if encc is not None else -1.0,
+        )
 
         is_similar = False
-        if ncc is not None and ncc >= ncc_min:
+        if (ncc is not None and ncc >= ncc_min) or (encc is not None and encc >= edge_ncc_min):
             is_similar = True
-            sim_pct = int(round(ncc * 100))
+            sim_pct = int(round(best_vis * 100))
             reason = f"過去投稿と構図が類似 (類似度{sim_pct}%)"
-            rank = ncc
+            rank = best_vis
         elif (ph <= phash_sim_max and dh <= dhash_sim_max) or (ph + dh <= 28):
             is_similar = True
-            sim_pct = int(round(ncc * 100)) if ncc is not None else max(0, 100 - int((ph + dh) * 1.5))
+            sim_pct = int(round(best_vis * 100)) if best_vis > 0 else max(0, 100 - int((ph + dh) * 1.5))
             reason = f"過去投稿と構図が類似 (類似度{sim_pct}%)"
-            rank = ncc if ncc is not None else (1.0 - (ph + dh) / 64.0)
+            rank = best_vis if best_vis > 0 else (1.0 - (ph + dh) / 64.0)
         else:
             continue
 
@@ -534,6 +575,7 @@ def sync_archive_hashes(site_url: str, cache_path: Path, recent_days: int | None
                 "phash": ph,
                 "dhash": dh,
                 "svec": compute_struct_vec(img),
+                "evec": compute_edge_vec(img),
                 "created_at": t.get("created_at", ""),
                 "text": (t.get("text") or "")[:60],
             }
@@ -592,6 +634,7 @@ def scan_local_photos(photo_dir: Path, cache_path: Path, recursive: bool = False
             and cached.get("mtime_ns") == st.st_mtime_ns
             and cached.get("size") == st.st_size
             and "svec" in cached
+            and "evec" in cached
             and "world_id" in cached
         ):
             entry = dict(cached)
@@ -603,6 +646,7 @@ def scan_local_photos(photo_dir: Path, cache_path: Path, recursive: bool = False
             img = _load_normalized_image(p)
             ph, dh = compute_hashes(img)
             svec = compute_struct_vec(img)
+            evec = compute_edge_vec(img)
             world_id, world_name = extract_vrc_world(img)
             file_id = compute_file_id(p)
             taken_at = extract_taken_at(img, p)
@@ -618,6 +662,7 @@ def scan_local_photos(photo_dir: Path, cache_path: Path, recursive: bool = False
                 "phash": ph,
                 "dhash": dh,
                 "svec": svec,
+                "evec": evec,
                 "world_id": world_id,
                 "world_name": world_name,
             }
