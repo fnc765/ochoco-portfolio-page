@@ -92,11 +92,16 @@ class FakeR2:
         self.objects: dict[str, bytes] = {}
         self.put_calls: list[str] = []
         self.delete_calls: list[str] = []
+        self.get_bytes_calls: list[str] = []
 
     def get_json(self, key: str, default):
         if key not in self.objects:
             return default
         return json.loads(self.objects[key].decode("utf-8"))
+
+    def get_bytes(self, key: str) -> bytes | None:
+        self.get_bytes_calls.append(key)
+        return self.objects.get(key)
 
     def exists(self, key: str) -> bool:
         return key in self.objects
@@ -507,6 +512,162 @@ class TestSyncCandidates(unittest.TestCase):
         self.assertIsNotNone(sim)
         self.assertEqual(sim["tweet_id"], "2125024218241016064")
         self.assertIn("別テイク", sim["reason"])
+
+    def test_multi_avatar_r2_refs_classification_and_manifest(self):
+        """複数アバター対応: R2顔参照読込・複数持ちアバターのソロ抽出・直近投稿アバター分類・manifest出力"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            photo_dir = tmp_dir / "photos"
+            photo_dir.mkdir()
+
+            for i in range(4):
+                make_scene_image(300 + i, size=(640, 360)).save(photo_dir / f"vrc_{i}.png", format="PNG")
+            local_items = sc.scan_local_photos(photo_dir, tmp_dir / "local_hashes.json")
+            self.assertEqual(len(local_items), 4)
+
+            r2 = FakeR2()
+            face_a1 = sc.encode_thumbnail_jpeg(make_scene_image(501, size=(320, 320)))
+            face_a2 = sc.encode_thumbnail_jpeg(make_scene_image(502, size=(320, 320)))
+            face_b1 = sc.encode_thumbnail_jpeg(make_scene_image(503, size=(320, 320)))
+            r2.put_bytes("candidates/avatars/r_aaaa11112222.jpg", face_a1, "image/jpeg")
+            r2.put_bytes("candidates/avatars/r_aaaa33334444.jpg", face_a2, "image/jpeg")
+            r2.put_bytes("candidates/avatars/r_bbbb11112222.jpg", face_b1, "image/jpeg")
+            r2.put_bytes(
+                sc.R2_AVATARS_KEY,
+                json.dumps({
+                    "updated_at": "2026-12-12T05:00:00Z",
+                    "avatars": [
+                        {"id": "av_11111111", "name": "白髪メガネ", "refs": ["r_aaaa11112222", "r_aaaa33334444"]},
+                        {"id": "av_22222222", "name": "黒髪ケモ耳", "refs": ["r_bbbb11112222"]},
+                    ],
+                }).encode("utf-8"),
+                "application/json",
+            )
+
+            # 1回目: R2から3枚の顔参照を取得してローカルにキャッシュ
+            ref_cache_dir = tmp_dir / "refs"
+            avatar_defs, ref_sig = sc.load_avatar_references(
+                ref_paths=None,
+                r2_client=r2,
+                site_url="https://example.invalid",
+                archive_items=[],
+                ref_cache_dir=ref_cache_dir,
+            )
+            self.assertEqual(len(avatar_defs), 2)
+            self.assertTrue(all(a["is_named"] for a in avatar_defs))
+            self.assertEqual(len(r2.get_bytes_calls), 3)
+
+            # 2回目: ローカルキャッシュヒットで R2 get_bytes 0回、かつ名前だけ変更されても ref_sig が変わらないこと
+            r2.get_bytes_calls.clear()
+            avatar_defs2, ref_sig2 = sc.load_avatar_references(
+                ref_paths=None,
+                r2_client=r2,
+                site_url="https://example.invalid",
+                archive_items=[],
+                ref_cache_dir=ref_cache_dir,
+            )
+            self.assertEqual(r2.get_bytes_calls, [])
+            self.assertEqual(ref_sig, ref_sig2)
+            self.assertEqual([a["name"] for a in avatar_defs2], ["白髪メガネ", "黒髪ケモ耳"])
+
+            # 候補4枚: [0]=白髪メガネソロ, [1]=黒髪ケモ耳ソロ, [2]=フレンドソロ(除外), [3]=白髪メガネ+フレンド2ショット(除外)
+            mock_cand_results = {
+                local_items[0]["id"]: {
+                    "avatar_count": 1, "matches_self": True, "is_solo_self": True,
+                    "avatar_id": "av_11111111", "avatar_name": "白髪メガネ", "reason": "白髪メガネソロ",
+                },
+                local_items[1]["id"]: {
+                    "avatar_count": 1, "matches_self": True, "is_solo_self": True,
+                    "avatar_id": "av_22222222", "avatar_name": "黒髪ケモ耳", "reason": "黒髪ケモ耳ソロ",
+                },
+                local_items[2]["id"]: {
+                    "avatar_count": 1, "matches_self": False, "is_solo_self": False,
+                    "avatar_id": "", "avatar_name": "", "reason": "別アバターソロ",
+                },
+                local_items[3]["id"]: {
+                    "avatar_count": 2, "matches_self": True, "is_solo_self": False,
+                    "avatar_id": "av_11111111", "avatar_name": "白髪メガネ", "reason": "2ショット",
+                },
+            }
+            mock_tweet_results = {
+                "9100": {
+                    "avatar_count": 1, "matches_self": True, "is_solo_self": True,
+                    "avatar_id": "av_11111111", "avatar_name": "白髪メガネ", "reason": "白髪メガネ",
+                },
+                "9101": {
+                    "avatar_count": 1, "matches_self": True, "is_solo_self": True,
+                    "avatar_id": "av_22222222", "avatar_name": "黒髪ケモ耳", "reason": "黒髪ケモ耳",
+                },
+            }
+
+            class FakeMultiClassifier:
+                def __init__(self):
+                    self.calls = 0
+
+                def classify_batch(self, av_defs, batch):
+                    self.calls += 1
+                    out = {}
+                    for cid, _ in batch:
+                        if cid in mock_cand_results:
+                            out[cid] = mock_cand_results[cid]
+                        elif cid in mock_tweet_results:
+                            out[cid] = mock_tweet_results[cid]
+                    return out
+
+            clf = FakeMultiClassifier()
+            passed, excluded = sc.filter_solo_self_candidates(
+                unposted=local_items,
+                classifier=clf,
+                ref_images=avatar_defs,
+                ref_sig=ref_sig,
+                model="gemini-3.5-flash",
+                cache_path=tmp_dir / "solo_cache.json",
+                batch_size=4,
+            )
+            self.assertEqual(len(passed), 2)
+            self.assertEqual(len(excluded), 2)
+            by_id = {x["id"]: x for x in passed}
+            self.assertEqual(by_id[local_items[0]["id"]]["avatar_name"], "白髪メガネ")
+            self.assertEqual(by_id[local_items[1]["id"]]["avatar_name"], "黒髪ケモ耳")
+
+            # 直近投稿アバター分類（キャッシュ済み画像を使用）
+            tweet_img_dir = tmp_dir / "recent_imgs"
+            tweet_img_dir.mkdir()
+            (tweet_img_dir / "9100.jpg").write_bytes(face_a1)
+            (tweet_img_dir / "9101.jpg").write_bytes(face_b1)
+            archive_stub = [
+                {"tweet_id": "9100", "created_at": "2026-12-11T00:00:00Z"},
+                {"tweet_id": "9101", "created_at": "2026-12-10T00:00:00Z"},
+            ]
+            recent_av = sc.classify_recent_archive_avatars(
+                archive_items=archive_stub,
+                site_url="https://example.invalid",
+                classifier=clf,
+                avatar_defs=avatar_defs,
+                ref_sig=ref_sig,
+                model="gemini-3.5-flash",
+                cache_path=tmp_dir / "recent_av_cache.json",
+                img_cache_dir=tweet_img_dir,
+            )
+            self.assertEqual(recent_av["9100"]["avatar_name"], "白髪メガネ")
+            self.assertEqual(recent_av["9101"]["avatar_name"], "黒髪ケモ耳")
+
+            # manifest.json に avatars, recent_tweet_avatars, 各アイテムの avatar_id/avatar_name が保存されること
+            sc.sync_to_r2(
+                unposted=passed,
+                r2=r2,
+                max_candidates=200,
+                max_total_mb=500,
+                jpeg_quality=92,
+                avatar_defs=avatar_defs,
+                recent_tweet_avatars=recent_av,
+            )
+            manifest = r2.get_json(sc.R2_MANIFEST_KEY, {})
+            self.assertEqual(len(manifest["avatars"]), 2)
+            self.assertEqual(manifest["recent_tweet_avatars"]["9100"]["avatar_id"], "av_11111111")
+            manifest_items = {x["id"]: x for x in manifest["items"]}
+            self.assertEqual(manifest_items[local_items[0]["id"]]["avatar_id"], "av_11111111")
+            self.assertEqual(manifest_items[local_items[1]["id"]]["avatar_id"], "av_22222222")
 
 
 if __name__ == "__main__":
