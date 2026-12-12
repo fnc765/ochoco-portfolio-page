@@ -100,6 +100,8 @@ def load_env_file(path: Path) -> bool:
 R2_CANDIDATES_PREFIX = "candidates/"
 R2_MANIFEST_KEY = f"{R2_CANDIDATES_PREFIX}manifest.json"
 R2_DISMISSED_KEY = f"{R2_CANDIDATES_PREFIX}dismissed.json"
+R2_AVATARS_KEY = f"{R2_CANDIDATES_PREFIX}avatars.json"
+R2_AVATAR_IMG_PREFIX = f"{R2_CANDIDATES_PREFIX}avatars/"
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 MAX_IMAGE_PIXELS = 50_000_000  # 極端に巨大な画像（DecompressionBomb）防止
@@ -729,6 +731,13 @@ class R2RestClient:
         except Exception:
             return default
 
+    def get_bytes(self, key: str) -> bytes | None:
+        resp = self.session.get(self._obj_url(key), timeout=30)
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return resp.content
+
     def exists(self, key: str) -> bool:
         resp = self.session.head(self._obj_url(key), timeout=30)
         if resp.status_code == 200:
@@ -760,19 +769,24 @@ class R2RestClient:
 
 SOLO_PROMPT = (
     "あなたはVRChatの写真選別アシスタントです。\n"
-    "最初に提示する REFERENCE 画像は、ユーザー本人のVRChatアバターです"
-    "（服装・髪飾り・照明・背景は写真ごとに変わることがありますが、顔立ち・髪色・特徴的な眼鏡や耳などが手掛かりです）。\n"
+    "最初に提示する AVATAR 参照画像は、ユーザー本人が所有する各VRChatアバターの『顔まわり』の見本です。\n"
+    "【重要：衣装無視・顔特化ルール】\n"
+    "服装・季節衣装・帽子・髪飾り・ワールド照明による色かぶり・背景の違いは『完全に無視』してください。\n"
+    "目の形状・瞳のハイライトと色・前髪や横髪の造形と髪色・ケモ耳/ツノ・特徴的な眼鏡などの『頭部・顔パーツの特徴のみ』を見て、"
+    "どの登録 AVATAR (id) と同一アバターかを判定してください。\n\n"
     "次に提示する各 CANDIDATE 画像（id付き）について、以下の基準で厳密に判定し JSON 配列のみを返してください。\n"
     "1. avatar_count: 画像内に写っている3Dアバター（人物）の人数。0, 1, 2... の整数。\n"
     "   ※壁の絵・看板・落書きなどの2Dイラストや手書き文字は人数に含めない。\n"
-    "   ※顔や体の一部が見切れていても、本人以外の別アバターが一緒に写っていれば2人以上とする。\n"
-    "2. matches_self: REFERENCE画像と同一の本人アバターが写っているか（true/false）。"
-    "別人アバターのみが写っている場合は必ず false。\n"
-    "3. is_solo_self: 以下のすべてを満たす場合のみ true：\n"
+    "   ※顔や体の一部が見切れていても、別アバターが一緒に写っていれば2人以上とする。\n"
+    "2. matched_avatar_id: 写っているアバターが登録 AVATAR のいずれかに一致する場合、その AVATAR の id 文字列。"
+    "どの登録 AVATAR にも一致しない他人アバターのみの場合や、0人の場合は空文字 \"\"。\n"
+    "   ※2人以上写っていて本人が含まれる場合も、本人に該当する AVATAR の id を入れてよい（ただし is_solo_self は false にする）。\n"
+    "3. matches_self: matched_avatar_id が空でない（本人の登録アバターが含まれる）なら true、それ以外は false。\n"
+    "4. is_solo_self: 以下のすべてを満たす場合のみ true：\n"
     "   - avatar_count がちょうど 1 である（2ショット・集合写真・0人は false）\n"
-    "   - matches_self が true である（他人のソロ写真は false）\n"
+    "   - matched_avatar_id が登録 AVATAR のいずれかである（未登録の他人アバターのソロは false）\n"
     "   - 風景のみ、ペン文字メッセージのみ、壁や床のミスショットではない\n"
-    "4. reason: 15文字以内の簡潔な日本語理由（例: 本人ソロ, 2ショット, 別アバターのソロ, ペン文字のみ, ミスショット）。"
+    "5. reason: 15文字以内の簡潔な日本語理由（例: 白髪メガネのソロ, 2ショット, 別アバターのソロ, ペン文字のみ, ミスショット）。"
 )
 
 SOLO_RESPONSE_SCHEMA = {
@@ -782,11 +796,12 @@ SOLO_RESPONSE_SCHEMA = {
         "properties": {
             "id": {"type": "STRING"},
             "avatar_count": {"type": "INTEGER"},
+            "matched_avatar_id": {"type": "STRING"},
             "matches_self": {"type": "BOOLEAN"},
             "is_solo_self": {"type": "BOOLEAN"},
             "reason": {"type": "STRING"},
         },
-        "required": ["id", "avatar_count", "matches_self", "is_solo_self", "reason"],
+        "required": ["id", "avatar_count", "matched_avatar_id", "matches_self", "is_solo_self", "reason"],
     },
 }
 
@@ -798,24 +813,99 @@ def load_reference_images(
     ref_cache_dir: Path,
     auto_count: int = 3,
 ) -> tuple[list[bytes], str]:
+    """後方互換ヘルパー: 単一アバター前提の参照画像バイト配列と署名を返す"""
+    avatar_defs, ref_sig = load_avatar_references(
+        ref_paths=ref_paths,
+        r2_client=None,
+        site_url=site_url,
+        archive_items=archive_items,
+        ref_cache_dir=ref_cache_dir,
+        auto_count=auto_count,
+    )
+    blobs = [img for av in avatar_defs for img in av["images"]]
+    return blobs, ref_sig
+
+
+def load_avatar_references(
+    ref_paths: list[str] | None,
+    r2_client,
+    site_url: str,
+    archive_items: list[dict],
+    ref_cache_dir: Path,
+    auto_count: int = 3,
+) -> tuple[list[dict], str]:
     """
-    本人アバター判定用の参照画像（480px JPEGバイト列）とキャッシュ署名ハッシュを返す。
-    --ref-image が未指定なら、アーカイブの最新 auto_count 件を自動で取得・キャッシュする。
+    複数アバター対応の顔参照定義リストとキャッシュ署名ハッシュを返す。
+    優先順:
+      1. --ref-image 手動指定
+      2. R2 の candidates/avatars.json（Web管理画面から切り抜き登録した複数アバター）
+      3. フォールバック: アーカイブ最新投稿から自動取得・固定した参照画像
+    戻り値の各要素: {"id": str, "name": str, "images": list[bytes], "is_named": bool}
     """
-    ref_blobs: list[bytes] = []
+    avatar_defs: list[dict] = []
     sig_parts: list[str] = []
 
     if ref_paths:
+        blobs: list[bytes] = []
         for raw_p in ref_paths:
             p = Path(raw_p)
             if not p.is_file():
                 raise FileNotFoundError(f"参照画像が見つかりません: {p}")
             img = _load_normalized_image(p)
             thumb = encode_thumbnail_jpeg(img)
-            ref_blobs.append(thumb)
+            blobs.append(thumb)
             sig_parts.append(hashlib.sha256(thumb).hexdigest()[:12])
-        print(f"[solo] 手動指定の参照画像を読み込み: {len(ref_blobs)} 枚")
-    else:
+        avatar_defs.append({"id": "av_manual", "name": "マイアバター", "images": blobs, "is_named": False})
+        print(f"[solo] 手動指定の参照画像を読み込み: {len(blobs)} 枚")
+
+    elif r2_client is not None:
+        avatars_doc = r2_client.get_json(R2_AVATARS_KEY, {"avatars": []})
+        raw_avatars = avatars_doc.get("avatars") if isinstance(avatars_doc, dict) else []
+        if isinstance(raw_avatars, list) and raw_avatars:
+            r2_cache_dir = ref_cache_dir / "r2_avatars"
+            r2_cache_dir.mkdir(parents=True, exist_ok=True)
+            for av in raw_avatars:
+                if not isinstance(av, dict):
+                    continue
+                av_id = str(av.get("id") or "").strip()
+                av_name = str(av.get("name") or "").strip()
+                refs = av.get("refs") if isinstance(av.get("refs"), list) else []
+                if not av_id or not av_name or not refs:
+                    continue
+                imgs: list[bytes] = []
+                loaded_refs: list[str] = []
+                for ref_id in refs[:3]:
+                    ref_id_str = str(ref_id).strip()
+                    if not ref_id_str:
+                        continue
+                    local_ref = r2_cache_dir / f"{ref_id_str}.jpg"
+                    raw_bytes = None
+                    if local_ref.is_file():
+                        raw_bytes = local_ref.read_bytes()
+                    else:
+                        try:
+                            raw_bytes = r2_client.get_bytes(f"{R2_AVATAR_IMG_PREFIX}{ref_id_str}.jpg")
+                            if raw_bytes:
+                                local_ref.write_bytes(raw_bytes)
+                        except Exception as e:
+                            print(f"  [solo] R2顔参照画像の取得失敗 ({ref_id_str}): {e}")
+                    if raw_bytes:
+                        imgs.append(raw_bytes)
+                        loaded_refs.append(ref_id_str)
+                if imgs:
+                    avatar_defs.append({
+                        "id": av_id,
+                        "name": av_name,
+                        "images": imgs,
+                        "is_named": True,
+                    })
+                    sig_parts.append(f"{av_id}:{'+'.join(sorted(loaded_refs))}")
+            if avatar_defs:
+                names_str = ", ".join(f"{a['name']}({len(a['images'])}枚)" for a in avatar_defs)
+                print(f"[solo] R2登録済みマイアバターを使用: {len(avatar_defs)} 体 [{names_str}]")
+
+    if not avatar_defs:
+        ref_blobs: list[bytes] = []
         ref_cache_dir.mkdir(parents=True, exist_ok=True)
         pinned_file = ref_cache_dir / "auto_refs.json"
         pinned_ids: list[str] = []
@@ -827,7 +917,6 @@ def load_reference_images(
             except Exception:
                 pinned_ids = []
 
-        # 初回に選んだ自動参照画像を固定再利用する（毎日の新規投稿で solo_cache が全無効化されるのを防止）
         if pinned_ids and all((ref_cache_dir / f"{tid}.jpg").is_file() for tid in pinned_ids):
             for tid in pinned_ids:
                 ref_blobs.append((ref_cache_dir / f"{tid}.jpg").read_bytes())
@@ -862,15 +951,27 @@ def load_reference_images(
                 save_json_cache(pinned_file, {"tweet_ids": sig_parts})
             print(f"[solo] アーカイブ最新投稿から参照画像を自動取得・固定: {len(ref_blobs)} 枚")
 
-    if not ref_blobs:
-        raise RuntimeError("参照画像を用意できませんでした。--ref-image で本人のアバター写真を1枚以上指定してください。")
+        if ref_blobs:
+            avatar_defs.append({"id": "default", "name": "マイアバター", "images": ref_blobs, "is_named": False})
+
+    if not avatar_defs:
+        raise RuntimeError("参照画像を用意できませんでした。管理画面の「アバター登録」または --ref-image で指定してください。")
 
     ref_sig = hashlib.sha256(",".join(sorted(sig_parts)).encode("utf-8")).hexdigest()[:12]
-    return ref_blobs, ref_sig
+    return avatar_defs, ref_sig
+
+
+def _normalize_avatar_defs(refs_or_defs) -> list[dict]:
+    """list[bytes] (旧形式) と list[dict] (複数アバター形式) の両方を統一形式に正規化"""
+    if not refs_or_defs:
+        return []
+    if isinstance(refs_or_defs[0], (bytes, bytearray)):
+        return [{"id": "default", "name": "マイアバター", "images": list(refs_or_defs), "is_named": False}]
+    return list(refs_or_defs)
 
 
 class GeminiSoloClassifier:
-    """Gemini REST API を使って候補画像が本人ソロかどうかをバッチ判定する"""
+    """Gemini REST API を使って候補画像が登録マイアバターのソロかどうか（＋どのアバターか）をバッチ判定する"""
 
     def __init__(self, api_key: str, model: str = DEFAULT_GEMINI_MODEL, max_retries: int = 3):
         self.api_key = api_key
@@ -884,19 +985,27 @@ class GeminiSoloClassifier:
 
     def classify_batch(
         self,
-        ref_images: list[bytes],
+        avatar_defs_or_bytes,
         batch: list[tuple[str, bytes]],
     ) -> dict[str, dict]:
+        avatar_defs = _normalize_avatar_defs(avatar_defs_or_bytes)
+        avatar_map = {a["id"]: a for a in avatar_defs}
+        single_avatar_id = avatar_defs[0]["id"] if len(avatar_defs) == 1 else ""
+
         parts: list[dict] = [{"text": SOLO_PROMPT}]
 
-        for idx, ref_bytes in enumerate(ref_images, 1):
-            parts.append({"text": f"REFERENCE_{idx} (本人アバターの例):"})
-            parts.append({
-                "inlineData": {
-                    "mimeType": "image/jpeg",
-                    "data": base64.b64encode(ref_bytes).decode("ascii"),
-                }
-            })
+        for av in avatar_defs:
+            imgs = av.get("images") or []
+            for idx, ref_bytes in enumerate(imgs, 1):
+                parts.append({
+                    "text": f"AVATAR id={av['id']} name={av['name']} の顔参照画像 ({idx}/{len(imgs)}):"
+                })
+                parts.append({
+                    "inlineData": {
+                        "mimeType": "image/jpeg",
+                        "data": base64.b64encode(ref_bytes).decode("ascii"),
+                    }
+                })
 
         for cid, cand_bytes in batch:
             parts.append({"text": f"CANDIDATE id={cid}:"})
@@ -961,13 +1070,25 @@ class GeminiSoloClassifier:
             if cid not in valid_ids:
                 continue
             avatar_count = int(row.get("avatar_count", 0))
-            matches_self = bool(row.get("matches_self", False))
-            # 条件を厳密に整合させる
+            raw_matched_id = str(row.get("matched_avatar_id") or "").strip()
+            raw_matches_self = bool(row.get("matches_self", False))
+
+            matched_id = raw_matched_id if raw_matched_id in avatar_map else ""
+            if not matched_id and raw_matches_self and single_avatar_id:
+                matched_id = single_avatar_id
+
+            matches_self = bool(matched_id)
             is_solo_self = bool(row.get("is_solo_self", False)) and avatar_count == 1 and matches_self
+            matched_av = avatar_map.get(matched_id)
+            avatar_name = matched_av["name"] if (matched_av and matched_av.get("is_named")) else ""
+            exported_av_id = matched_id if (matched_av and matched_av.get("is_named")) else ""
+
             results[cid] = {
                 "avatar_count": avatar_count,
                 "matches_self": matches_self,
                 "is_solo_self": is_solo_self,
+                "avatar_id": exported_av_id,
+                "avatar_name": avatar_name,
                 "reason": str(row.get("reason") or "")[:40],
             }
         return results
@@ -976,7 +1097,7 @@ class GeminiSoloClassifier:
 def filter_solo_self_candidates(
     unposted: list[dict],
     classifier: GeminiSoloClassifier,
-    ref_images: list[bytes],
+    ref_images,
     ref_sig: str,
     model: str,
     cache_path: Path,
@@ -984,9 +1105,11 @@ def filter_solo_self_candidates(
     recheck: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     """
-    未投稿候補から「本人ソロ写真」だけを抽出する（判定結果はローカルに永続キャッシュ）。
+    未投稿候補から「登録マイアバターのソロ写真」だけを抽出し、アバター名も付与する。
     戻り値: (本人ソロ採用リスト, 除外リスト)
     """
+    avatar_defs = _normalize_avatar_defs(ref_images)
+    named_map = {a["id"]: a["name"] for a in avatar_defs if a.get("is_named")}
     cache = {} if recheck else load_json_cache(cache_path)
 
     def _cache_key(cid: str) -> str:
@@ -1024,7 +1147,7 @@ def filter_solo_self_candidates(
         total_batches = (len(pending) + step - 1) // step
         print(f"  [solo] Gemini 判定中... ({batch_no}/{total_batches}: {len(batch_payload)} 枚)")
 
-        batch_results = classifier.classify_batch(ref_images, batch_payload)
+        batch_results = classifier.classify_batch(avatar_defs, batch_payload)
         for cid, _ in batch_payload:
             if cid in batch_results:
                 cache[_cache_key(cid)] = batch_results[cid]
@@ -1041,7 +1164,15 @@ def filter_solo_self_candidates(
         res = cache.get(_cache_key(item["id"]))
         if res:
             item["solo_result"] = res
+            av_id = res.get("avatar_id") or ""
+            av_name = named_map.get(av_id) or res.get("avatar_name") or ""
             if res.get("is_solo_self"):
+                if av_id and av_name:
+                    item["avatar_id"] = av_id
+                    item["avatar_name"] = av_name
+                else:
+                    item.pop("avatar_id", None)
+                    item.pop("avatar_name", None)
                 solo_passed.append(item)
             else:
                 solo_excluded.append(item)
@@ -1057,6 +1188,82 @@ def filter_solo_self_candidates(
     return solo_passed, solo_excluded
 
 
+def classify_recent_archive_avatars(
+    archive_items: list[dict],
+    site_url: str,
+    classifier: GeminiSoloClassifier,
+    avatar_defs: list[dict],
+    ref_sig: str,
+    model: str,
+    cache_path: Path,
+    img_cache_dir: Path,
+    recent_limit: int = 14,
+    batch_size: int = 4,
+) -> dict[str, dict]:
+    """
+    管理画面上部の「直近のおはつい」ストリップ用に、最新 recent_limit 件の投稿が
+    どの登録マイアバターだったかを判定・永続キャッシュする（アバター登録時のみ動作）。
+    """
+    named_avatars = [a for a in avatar_defs if a.get("is_named")]
+    if not named_avatars:
+        return {}
+    named_map = {a["id"]: a["name"] for a in named_avatars}
+
+    sorted_arch = sorted(archive_items, key=lambda x: x.get("created_at", ""), reverse=True)[:recent_limit]
+    cache = load_json_cache(cache_path)
+    img_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    def _ck(tid: str) -> str:
+        return f"{tid}:{model}:{ref_sig}"
+
+    pending_tweets: list[tuple[str, bytes]] = []
+    session = requests.Session()
+    for item in sorted_arch:
+        tid = str(item.get("tweet_id") or "")
+        if not tid or _ck(tid) in cache:
+            continue
+        cached_jpg = img_cache_dir / f"{tid}.jpg"
+        try:
+            if cached_jpg.is_file():
+                raw = cached_jpg.read_bytes()
+            else:
+                r = session.get(f"{site_url}/api/image/{tid}", timeout=30)
+                ct = (r.headers.get("Content-Type") or "").lower()
+                if not r.ok or "svg" in ct or not ct.startswith("image/"):
+                    continue
+                img = _load_normalized_image(io.BytesIO(r.content))
+                raw = encode_thumbnail_jpeg(img)
+                cached_jpg.write_bytes(raw)
+            pending_tweets.append((tid, raw))
+        except Exception as e:
+            print(f"  [solo] 直近投稿画像の取得スキップ ({tid}): {e}")
+
+    if pending_tweets:
+        print(f"[solo] 直近おはつい {len(pending_tweets)} 件のアバター種別を判定中...")
+        step = max(1, batch_size)
+        for start in range(0, len(pending_tweets), step):
+            chunk = pending_tweets[start : start + step]
+            batch_res = classifier.classify_batch(named_avatars, chunk)
+            for tid, _ in chunk:
+                if tid in batch_res:
+                    cache[_ck(tid)] = batch_res[tid]
+            save_json_cache(cache_path, cache)
+            if start + step < len(pending_tweets):
+                time.sleep(1.0)
+
+    out: dict[str, dict] = {}
+    for item in sorted_arch:
+        tid = str(item.get("tweet_id") or "")
+        res = cache.get(_ck(tid))
+        if not res:
+            continue
+        av_id = res.get("avatar_id") or ""
+        av_name = named_map.get(av_id) or res.get("avatar_name") or ""
+        if av_id and av_name:
+            out[tid] = {"avatar_id": av_id, "avatar_name": av_name}
+    return out
+
+
 # ──────────────────────────────────────
 # 同期処理
 # ──────────────────────────────────────
@@ -1069,6 +1276,8 @@ def sync_to_r2(
     max_total_mb: float,
     jpeg_quality: int,
     include_dismissed: bool = False,
+    avatar_defs: list[dict] | None = None,
+    recent_tweet_avatars: dict[str, dict] | None = None,
 ):
     """未投稿候補を R2 に同期（無料枠ガード・差分アップロード・不要削除付き）"""
     existing_manifest = r2.get_json(R2_MANIFEST_KEY, {"items": []})
@@ -1119,6 +1328,12 @@ def sync_to_r2(
                 reused["similar_posted"] = item["similar_posted"]
             else:
                 reused.pop("similar_posted", None)
+            if item.get("avatar_id") and item.get("avatar_name"):
+                reused["avatar_id"] = item["avatar_id"]
+                reused["avatar_name"] = item["avatar_name"]
+            else:
+                reused.pop("avatar_id", None)
+                reused.pop("avatar_name", None)
             new_manifest_items.append(reused)
             reused_count += 1
             continue
@@ -1159,6 +1374,9 @@ def sync_to_r2(
             entry_meta["world_name"] = item["world_name"]
         if item.get("similar_posted"):
             entry_meta["similar_posted"] = item["similar_posted"]
+        if item.get("avatar_id") and item.get("avatar_name"):
+            entry_meta["avatar_id"] = item["avatar_id"]
+            entry_meta["avatar_name"] = item["avatar_name"]
         new_manifest_items.append(entry_meta)
         print(
             f"  [sync] ↑ {item['filename']} ({item['width']}x{item['height']}, "
@@ -1175,11 +1393,18 @@ def sync_to_r2(
             deleted_count += 1
             print(f"  [sync] 🗑 削除（投稿済み/対象外）: {existing_items[old_id].get('filename', old_id)}")
 
-    # manifest.json を 1 ファイル更新
+    # manifest.json を 1 ファイル更新（登録アバター一覧・直近投稿アバター分類も同梱して 1 GET で返せるようにする）
+    named_avatars_meta = [
+        {"id": a["id"], "name": a["name"]}
+        for a in (avatar_defs or [])
+        if a.get("is_named") and a.get("id") and a.get("name")
+    ]
     manifest_payload = {
         "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "total_bytes": total_bytes,
         "count": len(new_manifest_items),
+        "avatars": named_avatars_meta,
+        "recent_tweet_avatars": recent_tweet_avatars or {},
         "items": new_manifest_items,
     }
     r2.put_bytes(
@@ -1339,8 +1564,25 @@ def run_sync_cycle(
     print(f"\n=== 照合結果 (pHash<={args.phash_max}, dHash<={args.dhash_max}) ===")
     print(f"ローカル画像: {len(local_items)} 枚 | 投稿済み: {len(posted)} 枚 | 未投稿候補: {len(unposted)} 枚")
 
+    # CF_API_TOKEN があれば R2 クライアントを先に用意（Web管理画面で登録した顔参照の読み込みにも利用）
+    api_token = os.environ.get("CF_API_TOKEN", "").strip()
+    if r2_client is None and api_token:
+        try:
+            r2_client = R2RestClient(
+                api_token=api_token,
+                account_id=os.environ.get("CF_ACCOUNT_ID", "").strip() or None,
+                bucket=r2_bucket,
+            )
+            print(f"[R2] 接続完了 (account={r2_client.account_id[:8]}..., bucket={r2_client.bucket})")
+        except Exception as e:
+            if do_sync:
+                raise
+            print(f"[R2] 参照読み込み用の接続スキップ: {e}")
+
     solo_excluded: list[dict] = []
-    if args.solo_only and unposted:
+    avatar_defs: list[dict] = []
+    recent_tweet_avatars: dict[str, dict] = {}
+    if args.solo_only:
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not gemini_key:
             raise RuntimeError(
@@ -1348,25 +1590,41 @@ def run_sync_cycle(
                 "(https://aistudio.google.com/apikey)"
             )
 
-        ref_images, ref_sig = load_reference_images(
+        avatar_defs, ref_sig = load_avatar_references(
             ref_paths=args.ref_image,
+            r2_client=r2_client,
             site_url=site_url,
             archive_items=archive_items,
             ref_cache_dir=cache_dir / "ref_images",
         )
         classifier = GeminiSoloClassifier(api_key=gemini_key, model=gemini_model)
-        unposted, solo_excluded = filter_solo_self_candidates(
-            unposted=unposted,
+        if unposted:
+            unposted, solo_excluded = filter_solo_self_candidates(
+                unposted=unposted,
+                classifier=classifier,
+                ref_images=avatar_defs,
+                ref_sig=ref_sig,
+                model=gemini_model,
+                cache_path=cache_dir / "solo_cache.json",
+                batch_size=args.solo_batch_size,
+                recheck=args.recheck_solo,
+            )
+            print(f"=== ソロ判定結果 (Gemini: {gemini_model}) ===")
+            print(f"本人ソロ採用: {len(unposted)} 枚 | ソロ判定除外: {len(solo_excluded)} 枚")
+
+        # 名前付きアバターが登録されていれば、直近投稿14件もどのアバターか判定（永続キャッシュ済）
+        recent_tweet_avatars = classify_recent_archive_avatars(
+            archive_items=archive_items,
+            site_url=site_url,
             classifier=classifier,
-            ref_images=ref_images,
+            avatar_defs=avatar_defs,
             ref_sig=ref_sig,
             model=gemini_model,
-            cache_path=cache_dir / "solo_cache.json",
+            cache_path=cache_dir / "recent_tweet_avatars_cache.json",
+            img_cache_dir=cache_dir / "recent_tweet_imgs",
+            recent_limit=14,
             batch_size=args.solo_batch_size,
-            recheck=args.recheck_solo,
         )
-        print(f"=== ソロ判定結果 (Gemini: {gemini_model}) ===")
-        print(f"本人ソロ採用: {len(unposted)} 枚 | ソロ判定除外: {len(solo_excluded)} 枚")
 
     # 未投稿候補に対して「既に似た構図を上げているかも？」を判定（視覚構図相関 + ワールド/時間差 + ハッシュ準一致）
     similar_count = 0
@@ -1400,7 +1658,8 @@ def run_sync_cycle(
             m = item["best_match"]
             near = f"最近傍: {m['created_at'][:10]} [p={m['phash_dist']}, d={m['dhash_dist']}]" if m else "アーカイブなし"
             sr = item.get("solo_result")
-            solo_info = f" | 判定: {sr['reason']}" if sr else ""
+            av_tag = f" [👤{item['avatar_name']}]" if item.get("avatar_name") else ""
+            solo_info = f" | 判定: {sr['reason']}{av_tag}" if sr else ""
             sim = item.get("similar_posted")
             sim_info = f" | ⚠️ 既に上げているかも: {sim['created_at'][:10]} ({sim['reason']})" if sim else ""
             tag = "[類似⚠️]" if sim else "[未]"
@@ -1421,7 +1680,6 @@ def run_sync_cycle(
         return r2_client
 
     if r2_client is None:
-        api_token = os.environ.get("CF_API_TOKEN", "").strip()
         if not api_token:
             raise RuntimeError("環境変数 CF_API_TOKEN が未設定です")
         r2_client = R2RestClient(
@@ -1438,6 +1696,8 @@ def run_sync_cycle(
         max_total_mb=args.max_total_mb,
         jpeg_quality=args.jpeg_quality,
         include_dismissed=args.include_dismissed,
+        avatar_defs=avatar_defs,
+        recent_tweet_avatars=recent_tweet_avatars,
     )
     return r2_client
 
@@ -1487,14 +1747,20 @@ def watch_folder(
     )
 
     # 起動時に1回だけ差分同期を実行（停止中に撮った写真や投稿済み分を反映）
+    last_avatars_updated_at: str | None = None
+    last_avatars_poll_mono = time.monotonic()
+    avatar_poll_interval = 60.0  # Web管理画面からのアバター登録/更新を1分以内に自動検知
+
     try:
         print(f"[watch] {_now_jst_str()} 起動時チェックを実行...", flush=True)
         r2_client = run_sync_cycle(
             args, photo_dir, site_url, gemini_model, r2_bucket, cache_dir,
             r2_client=r2_client, do_sync=True,
         )
+        if r2_client is not None:
+            last_avatars_updated_at = (r2_client.get_json(R2_AVATARS_KEY, {}) or {}).get("updated_at")
         controller.mark_success(time.monotonic())
-        print(f"[watch] {_now_jst_str()} 待機中（新しい写真を監視しています）", flush=True)
+        print(f"[watch] {_now_jst_str()} 待機中（新しい写真・アバター設定更新を監視しています）", flush=True)
     except Exception as e:
         print(f"[watch] {_now_jst_str()} 起動時同期エラー（後ほど自動再試行）: {type(e).__name__}: {e}", flush=True)
         controller.mark_failure(time.monotonic())
@@ -1516,16 +1782,34 @@ def watch_folder(
                 flush=True,
             )
 
+        # Web管理画面でマイアバター登録が更新されたら即座に再判定＆同期する
+        if trigger is None and args.solo_only and r2_client is not None and (now_mono - last_avatars_poll_mono) >= avatar_poll_interval:
+            last_avatars_poll_mono = now_mono
+            try:
+                cur_av_updated = (r2_client.get_json(R2_AVATARS_KEY, {}) or {}).get("updated_at")
+                if cur_av_updated != last_avatars_updated_at:
+                    last_avatars_updated_at = cur_av_updated
+                    trigger = "avatars"
+            except Exception:
+                pass
+
         if trigger is None:
             continue
 
-        reason_label = "新着/変更写真の自動同期" if trigger == "change" else "定期アーカイブ照合（投稿済み掃除）"
+        if trigger == "change":
+            reason_label = "新着/変更写真の自動同期"
+        elif trigger == "avatars":
+            reason_label = "Web管理画面のアバター設定更新に伴う自動再判定"
+        else:
+            reason_label = "定期アーカイブ照合（投稿済み掃除）"
         print(f"\n[watch] {_now_jst_str()} {reason_label} を開始...", flush=True)
         try:
             r2_client = run_sync_cycle(
                 args, photo_dir, site_url, gemini_model, r2_bucket, cache_dir,
                 r2_client=r2_client, do_sync=True,
             )
+            if r2_client is not None:
+                last_avatars_updated_at = (r2_client.get_json(R2_AVATARS_KEY, {}) or {}).get("updated_at")
             controller.mark_success(time.monotonic())
             print(f"[watch] {_now_jst_str()} 完了。引き続き監視します。", flush=True)
         except Exception as e:
