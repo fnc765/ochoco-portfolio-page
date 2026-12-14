@@ -719,6 +719,28 @@ function onExposureInput() {
     }
 }
 
+// プレビュー用に縮めた重ね画像 (元画像と大きさが同じ間は使い回す)
+let overlayPreviewCache = null;
+
+function getOverlayPreviewSource(targetW, targetH) {
+    const src = overlayImageCanvas;
+    const w = Math.max(1, Math.round(targetW));
+    const h = Math.max(1, Math.round(targetH));
+    if (src.width <= w && src.height <= h) return src;
+    if (overlayPreviewCache && overlayPreviewCache.src === src
+        && overlayPreviewCache.canvas.width === w && overlayPreviewCache.canvas.height === h) {
+        return overlayPreviewCache.canvas;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const pctx = canvas.getContext('2d');
+    pctx.imageSmoothingQuality = 'high';
+    pctx.drawImage(src, 0, 0, w, h);
+    overlayPreviewCache = { src, canvas };
+    return canvas;
+}
+
 function getOverlayPixelRatio() {
     // 高解像度画面でぼやけないよう、canvas の画素数を CSS サイズ×devicePixelRatio にする (上限 3)
     const dpr = Number(window.devicePixelRatio) || 1;
@@ -759,9 +781,13 @@ function redrawOverlayCanvas() {
     }
 
     // 色温度は色を乗算した画像に差し替える (hue-rotate だと肌が緑になるため)
-    const source = createTemperatureTintedCanvas(overlayImageCanvas, temperature);
+    // 画素ごとに色を掛けるので、表示に要る大きさまで縮めた画像に掛けて軽くする
     const fitScale = Math.min(cssW / overlayImageCanvas.width, cssH / overlayImageCanvas.height);
-    ctx.drawImage(source, 0, 0, overlayImageCanvas.width * fitScale, overlayImageCanvas.height * fitScale);
+    const drawW = overlayImageCanvas.width * fitScale;
+    const drawH = overlayImageCanvas.height * fitScale;
+    const preview = getOverlayPreviewSource(drawW * dpr, drawH * dpr);
+    const source = createTemperatureTintedCanvas(preview, temperature);
+    ctx.drawImage(source, 0, 0, drawW, drawH);
 
     ctx.filter = 'none';
     ctx.setTransform(1, 0, 0, 1, 0, 0);

@@ -61,10 +61,33 @@ export function getTemperatureTint(temperature) {
 
 const temperatureTintCache = new WeakMap();
 
+/** ctx の画素の RGB に tint/255 を掛ける。アルファはそのまま。読めなければ false */
+function multiplyPixels(ctx, width, height, tint) {
+    if (!width || !height) return true;
+    let image;
+    try {
+        image = ctx.getImageData(0, 0, width, height);
+    } catch (e) {
+        return false;
+    }
+    const data = image.data;
+    const kr = tint.r / 255, kg = tint.g / 255, kb = tint.b / 255;
+    for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] === 0) continue;
+        data[i] = Math.round(data[i] * kr);
+        data[i + 1] = Math.round(data[i + 1] * kg);
+        data[i + 2] = Math.round(data[i + 2] * kb);
+    }
+    ctx.putImageData(image, 0, 0);
+    return true;
+}
+
 /**
  * 透過画像に色温度の色味を乗算した新しい canvas を返す (透過部分はそのまま)。
  * ctx.filter の hue-rotate は色相を回すだけで暖色/寒色にならないため、
- * multiply で色を掛けてから destination-in で元のアルファに切り戻す。
+ * 画素ごとに RGB へ色を掛ける (アルファは触らない)。canvas の multiply 合成だと
+ * 半透明の縁に色が混ざって明るい縁取りが出るので使わない。
+ * 画素を読めない場合 (別オリジン画像など) だけ合成方式に戻す。
  * 同じ画像・同じ値なら前回の結果を使い回す。temperature=0 なら source をそのまま返す。
  */
 export function createTemperatureTintedCanvas(source, temperature) {
@@ -82,12 +105,14 @@ export function createTemperatureTintedCanvas(source, temperature) {
     canvas.height = source.height;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(source, 0, 0);
-    ctx.globalCompositeOperation = 'multiply';
-    ctx.fillStyle = `rgb(${tint.r}, ${tint.g}, ${tint.b})`;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.globalCompositeOperation = 'destination-in';
-    ctx.drawImage(source, 0, 0);
-    ctx.globalCompositeOperation = 'source-over';
+    if (!multiplyPixels(ctx, canvas.width, canvas.height, tint)) {
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.fillStyle = `rgb(${tint.r}, ${tint.g}, ${tint.b})`;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.globalCompositeOperation = 'destination-in';
+        ctx.drawImage(source, 0, 0);
+        ctx.globalCompositeOperation = 'source-over';
+    }
 
     temperatureTintCache.set(source, {
         temperature,

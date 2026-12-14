@@ -74,4 +74,19 @@ describe('色温度の色味', () => {
         expect(tinted.width).toBe(30);
         expect(tinted.height).toBe(20);
     });
+
+    it('U-IT7: 画素の RGB だけに色を掛け、半透明の黒は黒のまま・アルファも変えない', () => {
+        const source = document.createElement('canvas');
+        source.width = 2;
+        source.height = 1;
+        const sctx = source.getContext('2d');
+        const img = sctx.getImageData(0, 0, 2, 1);
+        img.data.set([255, 255, 255, 255, 0, 0, 0, 128]);
+        sctx.putImageData(img, 0, 0);
+
+        const tint = getTemperatureTint(100);
+        const out = createTemperatureTintedCanvas(source, 100).getContext('2d').getImageData(0, 0, 2, 1).data;
+        expect(Array.from(out.slice(0, 4))).toEqual([tint.r, tint.g, tint.b, 255]);
+        expect(Array.from(out.slice(4, 8))).toEqual([0, 0, 0, 128]);
+    });
 });
