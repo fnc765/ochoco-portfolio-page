@@ -31,6 +31,7 @@ import {
 import { detectInAppBrowser as detectInAppBrowserFromUserAgent } from './browser-detection.js';
 import {
     createHistoryImageDataUrl,
+    createTemperatureTintedCanvas,
     getContainedSize,
     validateImageFile,
 } from './image-utils.js';
@@ -447,6 +448,7 @@ function init() {
         checkEnvironment();
         restoreAdjustState();
         bindEvents();
+        watchFrameResize();
         loadGitCommit();
         setShutterState('IDLE');
         addDebugLog('init-complete', {});
@@ -717,11 +719,40 @@ function onExposureInput() {
     }
 }
 
+// プレビュー用に縮めた重ね画像 (元画像と大きさが同じ間は使い回す)
+let overlayPreviewCache = null;
+
+function getOverlayPreviewSource(targetW, targetH) {
+    const src = overlayImageCanvas;
+    const w = Math.max(1, Math.round(targetW));
+    const h = Math.max(1, Math.round(targetH));
+    if (src.width <= w && src.height <= h) return src;
+    if (overlayPreviewCache && overlayPreviewCache.src === src
+        && overlayPreviewCache.canvas.width === w && overlayPreviewCache.canvas.height === h) {
+        return overlayPreviewCache.canvas;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const pctx = canvas.getContext('2d');
+    pctx.imageSmoothingQuality = 'high';
+    pctx.drawImage(src, 0, 0, w, h);
+    overlayPreviewCache = { src, canvas };
+    return canvas;
+}
+
+function getOverlayPixelRatio() {
+    // 高解像度画面でぼやけないよう、canvas の画素数を CSS サイズ×devicePixelRatio にする (上限 3)
+    const dpr = Number(window.devicePixelRatio) || 1;
+    return Math.min(3, Math.max(1, dpr));
+}
+
 function redrawOverlayCanvas() {
+    const dpr = getOverlayPixelRatio();
     if (!overlayImageCanvas) {
         const ctx = overlayCanvas.getContext('2d');
-        overlayCanvas.width = frameContent?.offsetWidth || overlayCanvas.width || 1;
-        overlayCanvas.height = frameContent?.offsetHeight || overlayCanvas.height || 1;
+        overlayCanvas.width = Math.round((frameContent?.offsetWidth || 1) * dpr);
+        overlayCanvas.height = Math.round((frameContent?.offsetHeight || 1) * dpr);
         ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
         applyOverlayTransform();
         return;
@@ -731,27 +762,77 @@ function redrawOverlayCanvas() {
     const cssH = frameContent ? frameContent.offsetHeight : overlayImageCanvas.height;
 
     const ctx = overlayCanvas.getContext('2d');
-    overlayCanvas.width = cssW;
-    overlayCanvas.height = cssH;
+    overlayCanvas.width = Math.round(cssW * dpr);
+    overlayCanvas.height = Math.round(cssH * dpr);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    // 以降は CSS ピクセル座標で描く
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const brightness = parseInt(brightnessSlider.value, 10);
     const contrast = parseInt(contrastSlider.value, 10);
     const temperature = parseInt(temperatureSlider.value, 10);
 
-    if (brightness !== 100 || contrast !== 100 || temperature !== 0) {
+    if (brightness !== 100 || contrast !== 100) {
         const filterParts = [];
         if (brightness !== 100) filterParts.push(`brightness(${brightness}%)`);
         if (contrast !== 100) filterParts.push(`contrast(${contrast}%)`);
-        if (temperature !== 0) filterParts.push(`hue-rotate(${temperature * 0.9}deg)`);
         ctx.filter = filterParts.join(' ');
     }
 
+    // 色温度は色を乗算した画像に差し替える (hue-rotate だと肌が緑になるため)
+    // 画素ごとに色を掛けるので、表示に要る大きさまで縮めた画像に掛けて軽くする
     const fitScale = Math.min(cssW / overlayImageCanvas.width, cssH / overlayImageCanvas.height);
-    ctx.drawImage(overlayImageCanvas, 0, 0, overlayImageCanvas.width * fitScale, overlayImageCanvas.height * fitScale);
+    const drawW = overlayImageCanvas.width * fitScale;
+    const drawH = overlayImageCanvas.height * fitScale;
+    const preview = getOverlayPreviewSource(drawW * dpr, drawH * dpr);
+    const source = createTemperatureTintedCanvas(preview, temperature);
+    ctx.drawImage(source, 0, 0, drawW, drawH);
 
     ctx.filter = 'none';
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     applyOverlayTransform();
+}
+
+// =====================================
+// 画面の回転・幅の変化
+// - 枠の大きさが変わったら、重ねた画像を描き直し、位置を新しい大きさに合わせて伸縮する
+// =====================================
+let lastFrameContentSize = null;
+let frameResizeScheduled = false;
+
+function handleFrameResize() {
+    frameResizeScheduled = false;
+    const w = frameContent ? frameContent.offsetWidth : 0;
+    const h = frameContent ? frameContent.offsetHeight : 0;
+    if (!w || !h) return; // 非表示中 (ローディング中など) は何もしない
+
+    const prev = lastFrameContentSize;
+    lastFrameContentSize = { w, h };
+    if (!prev || (prev.w === w && prev.h === h)) {
+        if (!prev) redrawOverlayCanvas();
+        return;
+    }
+
+    overlayTransform.x *= w / prev.w;
+    overlayTransform.y *= h / prev.h;
+    redrawOverlayCanvas();
+    if (isCaptured) renderResultFromState();
+    addDebugLog('frame-resize', { from: prev, to: lastFrameContentSize });
+}
+
+function scheduleFrameResize() {
+    if (frameResizeScheduled) return;
+    frameResizeScheduled = true;
+    requestAnimationFrame(handleFrameResize);
+}
+
+function watchFrameResize() {
+    if (typeof ResizeObserver === 'function' && frameContent) {
+        new ResizeObserver(scheduleFrameResize).observe(frameContent);
+    }
+    window.addEventListener('resize', scheduleFrameResize);
+    window.addEventListener('orientationchange', scheduleFrameResize);
 }
 
 // =====================================
@@ -1110,6 +1191,9 @@ function syncFrameTextLayer() {
     const dateLocEl = document.getElementById('frame-date-location');
     dateLocEl.querySelector('.meta-date-text').textContent = formatDateMMDDYYYY(inputDate.value);
     dateLocEl.querySelector('.meta-loc-text').textContent = inputLocation.value;
+    // 場所が空のときは場所アイコンも隠す (保存画像と同じ見え方にする)
+    const locIcon = dateLocEl.querySelector('.fa-location-dot');
+    if (locIcon) locIcon.style.display = inputLocation.value ? '' : 'none';
     dateLocEl.style.display = (inputDate.value || inputLocation.value) ? '' : 'none';
 }
 
@@ -1129,12 +1213,11 @@ function getTodayStr() {
 // =====================================
 const STORAGE_KEY = 'pp_state';
 
+// 日付と場所は撮影ごとの情報なので保存しない (次に開いたとき、日付は今日・場所は空から始める)
 function saveFormState() {
     const state = {
         title: inputTitle.value,
         photographer: inputPhotographer.value,
-        date: inputDate.value,
-        location: inputLocation.value,
     };
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -1152,8 +1235,7 @@ function restoreFormState() {
         const state = JSON.parse(raw);
         if (state.title) inputTitle.value = state.title;
         if (state.photographer) inputPhotographer.value = state.photographer;
-        if (state.date) inputDate.value = state.date;
-        if (state.location) inputLocation.value = state.location;
+        // 以前の版が保存した date / location は使わない。次の保存で消える。
     } catch (e) {
         console.warn('Failed to restore form state:', e);
     }

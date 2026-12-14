@@ -2,6 +2,8 @@
  * PrintPhoto - フレーム合成/Canvas出力モジュール
  */
 
+import { createTemperatureTintedCanvas } from './image-utils.js';
+
 const DEFAULT_FRAME_W = 2048;
 const DEFAULT_FRAME_H = 1440;
 const PHOTO_X = 64;
@@ -157,16 +159,16 @@ export function renderFrame(opts) {
         const c = opts.contrast ?? 100;
         const s = opts.saturation ?? 100;
         const t = opts.temperature ?? 0;
-        if (b !== 100 || c !== 100 || s !== 100 || t !== 0) {
+        if (b !== 100 || c !== 100 || s !== 100) {
             const filterParts = [];
             if (b !== 100) filterParts.push(`brightness(${b}%)`);
             if (c !== 100) filterParts.push(`contrast(${c}%)`);
             if (s !== 100) filterParts.push(`saturate(${s}%)`);
-            if (t !== 0) filterParts.push(`hue-rotate(${t * 0.9}deg)`);
             ctx.filter = filterParts.join(' ');
         }
 
-        ctx.drawImage(opts.overlay, 0, 0);
+        // 色温度は色を乗算した画像に差し替える (hue-rotate だと肌が緑になるため)
+        ctx.drawImage(createTemperatureTintedCanvas(opts.overlay, t), 0, 0);
         ctx.restore();
     }
 

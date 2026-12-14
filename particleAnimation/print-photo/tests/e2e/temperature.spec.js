@@ -1,12 +1,45 @@
 /**
  * PrintPhoto - 色温度調整 E2Eテスト
  *
- * スライダー操作が overlay-canvas の描画時 ctx.filter に反映され、
- * 撮影後の renderResultFromState 内部で hue-rotate が適用されることを
- * 実機Chromiumで検証する。
+ * 色温度は hue-rotate ではなく、色を乗算した画像に差し替えて描く。
+ * +で暖色 (青が減り赤はそのまま)、-で寒色 (赤が減り青はそのまま) になることを、
+ * overlay-canvas と撮影後の内部キャンバスの画素で実機Chromiumで検証する。
+ * 既定のテスト画像 (green-screen.png) はマゼンタ (255,0,255) と緑 (0,255,0) なので、
+ * 赤と青の合計で向きを判定できる。
  */
 
 import { test, expect, selectImage, startCamera, takePicture, captureFilterOnDraw, snapshotSlider } from './helpers.js';
+
+/** canvas の不透明な画素の R/G/B 合計を返す */
+function sumChannelsScript(canvas) {
+    const ctx = canvas.getContext('2d');
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let r = 0, g = 0, b = 0;
+    for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] === 0) continue;
+        r += data[i]; g += data[i + 1]; b += data[i + 2];
+    }
+    return { r, g, b };
+}
+
+async function overlaySumsAt(page, value) {
+    return page.evaluate(async ([v, fnSrc]) => {
+        const sum = new Function('return ' + fnSrc)();
+        const t = document.getElementById('temperature-slider');
+        t.value = String(v);
+        t.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise(r => setTimeout(r, 50));
+        return sum(document.getElementById('overlay-canvas'));
+    }, [value, sumChannelsScript.toString()]);
+}
+
+async function resultSums(page) {
+    return page.evaluate((fnSrc) => {
+        const sum = new Function('return ' + fnSrc)();
+        const canvas = window.PrintPhoto.getState().getInternalResultCanvas();
+        return sum(canvas);
+    }, sumChannelsScript.toString());
+}
 
 test.describe('色温度 (temperature) スライダー', () => {
     test('E-T1: スライダーが DOM に存在し初期値 0', async ({ page }) => {
@@ -19,28 +52,35 @@ test.describe('色温度 (temperature) スライダー', () => {
         expect(snap.max).toBe('100');
     });
 
-    test('E-T2: 値変更で overlay-canvas の drawImage 呼出時に hue-rotate が適用される', async ({ page }) => {
+    test('E-T2: +100 で青が減り赤はそのまま、-100 で赤が減り青はそのまま (hue-rotate は使わない)', async ({ page }) => {
         await selectImage(page);
         await startCamera(page);
 
-        const f100 = await captureFilterOnDraw(page, 'temperature-slider', 100);
-        expect(f100.some(f => f.includes('hue-rotate(90deg)'))).toBe(true);
+        const zero = await overlaySumsAt(page, 0);
+        const plus = await overlaySumsAt(page, 100);
+        const minus = await overlaySumsAt(page, -100);
 
-        const fNeg = await captureFilterOnDraw(page, 'temperature-slider', -100);
-        expect(fNeg.some(f => f.includes('hue-rotate(-90deg)'))).toBe(true);
+        expect(zero.b).toBeGreaterThan(0);
+        expect(plus.b).toBeLessThan(zero.b * 0.8);
+        expect(Math.abs(plus.r - zero.r)).toBeLessThan(zero.r * 0.02);
+        expect(minus.r).toBeLessThan(zero.r * 0.8);
+        expect(Math.abs(minus.b - zero.b)).toBeLessThan(zero.b * 0.02);
 
-        const f0 = await captureFilterOnDraw(page, 'temperature-slider', 0);
-        expect(f0.every(f => f === 'none')).toBe(true);
+        const filters = await captureFilterOnDraw(page, 'temperature-slider', 100);
+        expect(filters.every(f => !String(f).includes('hue-rotate'))).toBe(true);
     });
 
-    test('E-T3: 中間値 50 で hue-rotate(45deg) が反映される', async ({ page }) => {
+    test('E-T3: 中間値 50 は 0 と +100 の間の色になる', async ({ page }) => {
         await selectImage(page);
         await startCamera(page);
-        const filters = await captureFilterOnDraw(page, 'temperature-slider', 50);
-        expect(filters.some(f => f.includes('hue-rotate(45deg)'))).toBe(true);
+        const zero = await overlaySumsAt(page, 0);
+        const half = await overlaySumsAt(page, 50);
+        const plus = await overlaySumsAt(page, 100);
+        expect(half.b).toBeLessThan(zero.b);
+        expect(half.b).toBeGreaterThan(plus.b);
     });
 
-    test('E-T4: brightness/contrast と組み合わせても filter が組み立てられる', async ({ page }) => {
+    test('E-T4: brightness/contrast と組み合わせても filter に hue-rotate が入らない', async ({ page }) => {
         await selectImage(page);
         await startCamera(page);
         const result = await page.evaluate(async () => {
@@ -50,9 +90,6 @@ test.describe('色温度 (temperature) スライダー', () => {
             b.value = '120';
             c.value = '90';
             t.value = '25';
-            b.dispatchEvent(new Event('input', { bubbles: true }));
-            c.dispatchEvent(new Event('input', { bubbles: true }));
-            t.dispatchEvent(new Event('input', { bubbles: true }));
 
             const overlay = document.getElementById('overlay-canvas');
             const ctx = overlay.getContext('2d');
@@ -70,48 +107,24 @@ test.describe('色温度 (temperature) スライダー', () => {
         const lastFilter = result[result.length - 1];
         expect(lastFilter).toContain('brightness(120%)');
         expect(lastFilter).toContain('contrast(90%)');
-        expect(lastFilter).toContain('hue-rotate(22.5deg)');
+        expect(lastFilter).not.toContain('hue-rotate');
     });
 
-    test('E-T5: 撮影後のスライダー操作で内部キャンバスの描画にも hue-rotate が反映される', async ({ page }) => {
+    test('E-T5: 撮影後のスライダー操作で保存用の内部キャンバスも暖色になる', async ({ page }) => {
         await selectImage(page);
         await startCamera(page);
         await takePicture(page);
-        // 撮影後のスライダー操作で renderResultThumbnail 内の ctx.filter に hue-rotate が乗ることを検証
-        // 内部キャンバスは document.createElement('canvas') で生成されるため、それをフックする
-        const observed = await page.evaluate(async () => {
-            const observed = [];
-            const origCreate = document.createElement.bind(document);
-            document.createElement = function (tag) {
-                const el = origCreate(tag);
-                if (tag === 'canvas') {
-                    const origGet = el.getContext.bind(el);
-                    el.getContext = function (type) {
-                        const ctx = origGet(type);
-                        if (type === '2d') {
-                            const origDI = ctx.drawImage.bind(ctx);
-                            ctx.drawImage = function (...args) {
-                                observed.push({ filter: this.filter, w: el.width, h: el.height });
-                                return origDI(...args);
-                            };
-                        }
-                        return ctx;
-                    };
-                }
-                return el;
-            };
-            try {
-                const slider = document.getElementById('temperature-slider');
-                slider.value = '100';
-                slider.dispatchEvent(new Event('input', { bubbles: true }));
-                await new Promise(r => setTimeout(r, 500));
-            } finally {
-                document.createElement = origCreate;
-            }
-            return observed;
+        const before = await resultSums(page);
+        await page.evaluate(() => {
+            const slider = document.getElementById('temperature-slider');
+            slider.value = '100';
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+            slider.dispatchEvent(new Event('change', { bubbles: true }));
         });
-        const withHue = observed.filter(o => typeof o.filter === 'string' && o.filter.includes('hue-rotate(90deg)'));
-        expect(withHue.length).toBeGreaterThan(0);
+        await page.waitForTimeout(300);
+        const after = await resultSums(page);
+        expect(after.b).toBeLessThan(before.b);
+        expect(Math.abs(after.r - before.r)).toBeLessThan(before.r * 0.02);
     });
 
     test('E-T6: 視覚的回帰チェック - 色温度 0 / +100 / -100 のスクリーンショット', async ({ page }) => {

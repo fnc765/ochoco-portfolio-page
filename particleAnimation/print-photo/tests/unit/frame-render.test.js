@@ -142,16 +142,13 @@ describe('frame-render', () => {
 
     // ============================================
     // 色温度（temperature）調整のテスト
-    // renderFrame は ctx.filter を介して hue-rotate を適用する。
-    // モックではピクセル変換はスキップされるため、ctx.filter の組み立て結果を検証する。
-    // 背景 drawImage に先駆けて捕捉されないよう、overlay drawImage のみを識別する。
+    // 色温度は hue-rotate ではなく、色を乗算した画像 (createTemperatureTintedCanvas) に
+    // 差し替えて描く。明るさ/コントラストは従来どおり ctx.filter。
+    // 出力キャンバス (最初に作られる canvas) の drawImage を記録して検証する。
     // ============================================
     describe('色温度 (temperature)', () => {
-        function makeRenderFrameWithFilterCapture(opts) {
-            const captured = { filterDuringOverlayDraw: null, filterDuringBgDraw: null };
-            const bg = opts.background;
-            const overlay = opts.overlay;
-
+        function renderAndCapture(opts) {
+            const contexts = [];
             const originalCreate = document.createElement.bind(document);
             document.createElement = (tag) => {
                 const el = originalCreate(tag);
@@ -159,15 +156,13 @@ describe('frame-render', () => {
                     const origGet = el.getContext.bind(el);
                     el.getContext = (type) => {
                         const ctx = origGet(type);
-                        if (type === '2d') {
+                        if (type === '2d' && !ctx.__captured) {
+                            ctx.__captured = true;
+                            const record = { canvas: el, draws: [] };
+                            contexts.push(record);
                             const origDI = ctx.drawImage.bind(ctx);
                             ctx.drawImage = function (...args) {
-                                const first = args[0];
-                                if (first === overlay && captured.filterDuringOverlayDraw === null) {
-                                    captured.filterDuringOverlayDraw = this.filter;
-                                } else if (first === bg && captured.filterDuringBgDraw === null) {
-                                    captured.filterDuringBgDraw = this.filter;
-                                }
+                                record.draws.push({ src: args[0], filter: this.filter });
                                 return origDI(...args);
                             };
                         }
@@ -176,181 +171,111 @@ describe('frame-render', () => {
                 }
                 return el;
             };
-
             try {
                 const result = renderFrame(opts);
-                return { result, captured };
+                const main = contexts.find(c => c.canvas === result);
+                // 出力キャンバスで、背景以外に描かれたもの = 重ねる画像
+                const overlayDraw = main.draws.find(d => d.src !== opts.background) || null;
+                return { result, overlayDraw };
             } finally {
                 document.createElement = originalCreate;
             }
         }
 
-        it('U-T1: temperature=0 で overlay draw 時に filter=none', () => {
+        function makeInputs() {
             const bg = document.createElement('canvas');
             bg.width = 100;
             bg.height = 100;
             const overlay = document.createElement('canvas');
             overlay.width = 50;
             overlay.height = 50;
+            return { bg, overlay };
+        }
 
-            const { result, captured } = makeRenderFrameWithFilterCapture({
+        function baseOpts(bg, overlay, extra) {
+            return {
                 background: bg,
                 overlay,
                 overlayTransform: { x: 0, y: 0, scale: 1 },
                 overlayCssWidth: 100,
                 overlayCssHeight: 100,
-                temperature: 0,
-            });
+                outputWidth: 512,
+                outputHeight: 360,
+                ...extra,
+            };
+        }
 
-            expect(result.width).toBeGreaterThan(0);
-            expect(captured.filterDuringOverlayDraw).toBe('none');
+        it('U-T1: temperature=0 では元の画像をそのまま filter=none で描く', () => {
+            const { bg, overlay } = makeInputs();
+            const { overlayDraw } = renderAndCapture(baseOpts(bg, overlay, { temperature: 0 }));
+            expect(overlayDraw.src).toBe(overlay);
+            expect(overlayDraw.filter).toBe('none');
         });
 
-        it('U-T2: temperature=100 で hue-rotate(90deg) が含まれる', () => {
-            const bg = document.createElement('canvas');
-            bg.width = 100;
-            bg.height = 100;
-            const overlay = document.createElement('canvas');
-            overlay.width = 50;
-            overlay.height = 50;
-
-            const { captured } = makeRenderFrameWithFilterCapture({
-                background: bg,
-                overlay,
-                overlayTransform: { x: 0, y: 0, scale: 1 },
-                overlayCssWidth: 100,
-                overlayCssHeight: 100,
-                temperature: 100,
-            });
-
-            expect(captured.filterDuringOverlayDraw).toContain('hue-rotate(90deg)');
+        it('U-T2: temperature=100 では色を掛けた別の画像を描き、hue-rotate は使わない', () => {
+            const { bg, overlay } = makeInputs();
+            const { overlayDraw } = renderAndCapture(baseOpts(bg, overlay, { temperature: 100 }));
+            expect(overlayDraw.src).not.toBe(overlay);
+            expect(overlayDraw.src.width).toBe(50);
+            expect(overlayDraw.src.height).toBe(50);
+            expect(String(overlayDraw.filter)).not.toContain('hue-rotate');
         });
 
-        it('U-T3: temperature=-100 で hue-rotate(-90deg) が含まれる', () => {
-            const bg = document.createElement('canvas');
-            bg.width = 100;
-            bg.height = 100;
-            const overlay = document.createElement('canvas');
-            overlay.width = 50;
-            overlay.height = 50;
-
-            const { captured } = makeRenderFrameWithFilterCapture({
-                background: bg,
-                overlay,
-                overlayTransform: { x: 0, y: 0, scale: 1 },
-                overlayCssWidth: 100,
-                overlayCssHeight: 100,
-                temperature: -100,
-            });
-
-            expect(captured.filterDuringOverlayDraw).toContain('hue-rotate(-90deg)');
+        it('U-T3: temperature=-100 でも色を掛けた別の画像を描く', () => {
+            const { bg, overlay } = makeInputs();
+            const { overlayDraw } = renderAndCapture(baseOpts(bg, overlay, { temperature: -100 }));
+            expect(overlayDraw.src).not.toBe(overlay);
+            expect(String(overlayDraw.filter)).not.toContain('hue-rotate');
         });
 
-        it('U-T4: temperature=50 で hue-rotate(45deg) 相当', () => {
-            const bg = document.createElement('canvas');
-            bg.width = 100;
-            bg.height = 100;
-            const overlay = document.createElement('canvas');
-            overlay.width = 50;
-            overlay.height = 50;
-
-            const { captured } = makeRenderFrameWithFilterCapture({
-                background: bg,
-                overlay,
-                overlayTransform: { x: 0, y: 0, scale: 1 },
-                overlayCssWidth: 100,
-                overlayCssHeight: 100,
-                temperature: 50,
-            });
-
-            expect(captured.filterDuringOverlayDraw).toContain('hue-rotate(45deg)');
+        it('U-T4: 同じ画像・同じ値なら色を掛けた画像を使い回す', () => {
+            const { bg, overlay } = makeInputs();
+            const first = renderAndCapture(baseOpts(bg, overlay, { temperature: 40 })).overlayDraw.src;
+            const second = renderAndCapture(baseOpts(bg, overlay, { temperature: 40 })).overlayDraw.src;
+            const other = renderAndCapture(baseOpts(bg, overlay, { temperature: 41 })).overlayDraw.src;
+            expect(second).toBe(first);
+            expect(other).not.toBe(first);
         });
 
         it('U-T5: brightness/contrast/saturation/temperature すべて100/0 デフォルトで filter=none', () => {
-            const bg = document.createElement('canvas');
-            bg.width = 100;
-            bg.height = 100;
-            const overlay = document.createElement('canvas');
-            overlay.width = 50;
-            overlay.height = 50;
-
-            const { captured } = makeRenderFrameWithFilterCapture({
-                background: bg,
-                overlay,
-                overlayTransform: { x: 0, y: 0, scale: 1 },
-                overlayCssWidth: 100,
-                overlayCssHeight: 100,
-                brightness: 100,
-                contrast: 100,
-                saturation: 100,
-                temperature: 0,
-            });
-
-            expect(captured.filterDuringOverlayDraw).toBe('none');
+            const { bg, overlay } = makeInputs();
+            const { overlayDraw } = renderAndCapture(baseOpts(bg, overlay, {
+                brightness: 100, contrast: 100, saturation: 100, temperature: 0,
+            }));
+            expect(overlayDraw.filter).toBe('none');
         });
 
-        it('U-T6: temperature=0 + brightness=120 で brightness のみ含まれ hue-rotate は含まれない', () => {
-            const bg = document.createElement('canvas');
-            bg.width = 100;
-            bg.height = 100;
-            const overlay = document.createElement('canvas');
-            overlay.width = 50;
-            overlay.height = 50;
-
-            const { captured } = makeRenderFrameWithFilterCapture({
-                background: bg,
-                overlay,
-                overlayTransform: { x: 0, y: 0, scale: 1 },
-                overlayCssWidth: 100,
-                overlayCssHeight: 100,
-                brightness: 120,
-                temperature: 0,
-            });
-
-            expect(captured.filterDuringOverlayDraw).toContain('brightness(120%)');
-            expect(captured.filterDuringOverlayDraw).not.toContain('hue-rotate');
+        it('U-T6: temperature=0 + brightness=120 で brightness のみ filter に入る', () => {
+            const { bg, overlay } = makeInputs();
+            const { overlayDraw } = renderAndCapture(baseOpts(bg, overlay, { brightness: 120, temperature: 0 }));
+            expect(overlayDraw.filter).toContain('brightness(120%)');
+            expect(overlayDraw.filter).not.toContain('hue-rotate');
+            expect(overlayDraw.src).toBe(overlay);
         });
 
-        it('U-T7: temperature + brightness 同時指定で両方の filter を含む', () => {
-            const bg = document.createElement('canvas');
-            bg.width = 100;
-            bg.height = 100;
-            const overlay = document.createElement('canvas');
-            overlay.width = 50;
-            overlay.height = 50;
-
-            const { captured } = makeRenderFrameWithFilterCapture({
-                background: bg,
-                overlay,
-                overlayTransform: { x: 0, y: 0, scale: 1 },
-                overlayCssWidth: 100,
-                overlayCssHeight: 100,
-                brightness: 110,
-                contrast: 90,
-                temperature: 25,
-            });
-
-            expect(captured.filterDuringOverlayDraw).toContain('brightness(110%)');
-            expect(captured.filterDuringOverlayDraw).toContain('contrast(90%)');
-            // 25 * 0.9 = 22.5
-            expect(captured.filterDuringOverlayDraw).toContain('hue-rotate(22.5deg)');
+        it('U-T7: temperature + brightness/contrast 同時指定で filter と色の両方が効く', () => {
+            const { bg, overlay } = makeInputs();
+            const { overlayDraw } = renderAndCapture(baseOpts(bg, overlay, {
+                brightness: 110, contrast: 90, temperature: 25,
+            }));
+            expect(overlayDraw.filter).toContain('brightness(110%)');
+            expect(overlayDraw.filter).toContain('contrast(90%)');
+            expect(overlayDraw.filter).not.toContain('hue-rotate');
+            expect(overlayDraw.src).not.toBe(overlay);
         });
 
-        it('U-T8: overlay なし（temperature 指定のみ）では hue-rotate は適用されない', () => {
+        it('U-T8: overlay なし（temperature 指定のみ）では重ねる画像を描かない', () => {
             const bg = document.createElement('canvas');
             bg.width = 100;
             bg.height = 100;
-
-            const { captured } = makeRenderFrameWithFilterCapture({
+            const { overlayDraw } = renderAndCapture({
                 background: bg,
                 overlayTransform: { x: 0, y: 0, scale: 1 },
                 overlayCssWidth: 100,
                 overlayCssHeight: 100,
                 temperature: 100,
             });
-
-            // overlay なしのときは hue-rotate 適用ロジックを通らない
-            expect(captured.filterDuringOverlayDraw).toBe(null);
+            expect(overlayDraw).toBe(null);
         });
     });
 });
