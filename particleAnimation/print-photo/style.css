@@ -13,8 +13,18 @@ html, body {
     font-weight: 400;
     color: #fff;
     background-color: #141414;
-    overflow-x: hidden;
     min-height: 100vh;
+}
+
+/* 横はみ出し対策。body に overflow-x: hidden を付けると body がスクロール領域になり、
+   プレビュー枠の position: sticky が効かなくなる。html (画面全体) で隠し、
+   body は sticky を壊さない clip にする (clip 非対応ブラウザでは無視されるだけ)。 */
+html {
+    overflow-x: hidden;
+}
+
+body {
+    overflow-x: clip;
 }
 
 /* ===================================
@@ -239,7 +249,10 @@ html, body {
 
 .pp-preview-wrap .photo-frame {
     margin: 0 auto;
-    max-height: 70vh;
+    /* 横向きのスマホでも枠全体と下のボタンが見えるよう、高さが画面の60%を超えない幅にする。
+       max-height で高さだけ縮めると 64:45 の比率が崩れるので、幅で抑える。 */
+    width: min(100%, 85.3vh);
+    width: min(100%, 85.3dvh);
 }
 
 /* ===================================

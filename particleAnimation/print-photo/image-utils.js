@@ -43,3 +43,57 @@ export function createHistoryImageDataUrl(sourceCanvas, maxDimension = 1024) {
     canvas.getContext('2d').drawImage(sourceCanvas, 0, 0, width, height);
     return canvas.toDataURL('image/png');
 }
+
+/**
+ * 色温度スライダー値 (-100〜+100) から乗算する色 (RGB 0〜255) を返す。
+ * +で暖色 (青と少し緑を弱める)、-で寒色 (赤と少し緑を弱める)。0 のときは null。
+ */
+export function getTemperatureTint(temperature) {
+    const t = Math.max(-100, Math.min(100, Number(temperature) || 0));
+    if (t === 0) return null;
+    const k = Math.abs(t) / 100;
+    const strong = Math.round(255 * (1 - 0.38 * k));
+    const weak = Math.round(255 * (1 - 0.12 * k));
+    return t > 0
+        ? { r: 255, g: weak, b: strong }
+        : { r: strong, g: weak, b: 255 };
+}
+
+const temperatureTintCache = new WeakMap();
+
+/**
+ * 透過画像に色温度の色味を乗算した新しい canvas を返す (透過部分はそのまま)。
+ * ctx.filter の hue-rotate は色相を回すだけで暖色/寒色にならないため、
+ * multiply で色を掛けてから destination-in で元のアルファに切り戻す。
+ * 同じ画像・同じ値なら前回の結果を使い回す。temperature=0 なら source をそのまま返す。
+ */
+export function createTemperatureTintedCanvas(source, temperature) {
+    const tint = getTemperatureTint(temperature);
+    if (!tint || !source) return source;
+
+    const cached = temperatureTintCache.get(source);
+    if (cached && cached.temperature === temperature
+        && cached.width === source.width && cached.height === source.height) {
+        return cached.canvas;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = source.width;
+    canvas.height = source.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(source, 0, 0);
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = `rgb(${tint.r}, ${tint.g}, ${tint.b})`;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.drawImage(source, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+
+    temperatureTintCache.set(source, {
+        temperature,
+        width: source.width,
+        height: source.height,
+        canvas,
+    });
+    return canvas;
+}
