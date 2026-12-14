@@ -141,6 +141,19 @@ console.log('\n=== like_count / retweet_count の数値化 ===');
     check('小数は切り捨て（既存 12 を維持）', r2.retweet_count, 12);
 }
 
+console.log('\n=== 既存行に数値でない like_count が残っている場合 ===');
+{
+    const env = { COLLECT_SECRET: SECRET, DB: makeD1() };
+    // 修正前のコードで保存されうる文字列入りの行
+    env.DB.raw.prepare(
+        'INSERT INTO tweets (id, tweet_id, text, created_at, like_count, retweet_count) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(TWEET_ID, TWEET_ID, 'おはちょこ', '2026-03-17T00:00:00.000Z', '<img src=x onerror=alert(1)>', '7');
+    await post(env, { tweet_url: TWEET_URL, text: 'おはちょこ', like_count: 3, retweet_count: 1 });
+    const r = row(env);
+    check('文字列の like_count は整数で上書き', r.like_count, 3);
+    check('数字文字列の retweet_count は整数 7', r.retweet_count, 7);
+}
+
 // ── タイプ判定 ─────────────────────────────────────────
 console.log('\n=== タイプ判定（挨拶語で判定） ===');
 {

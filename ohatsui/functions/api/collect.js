@@ -271,7 +271,7 @@ export async function onRequestPost(context) {
         // (upload_images.py の insert_tweet_to_d1 と同じ方針)
         //   created_at: 日時が送られた/取得できたときだけ更新（?9 = 1）
         //   image_url:  新しい URL がなければ既存を残す
-        //   like/RT:    既存値との大きい方
+        //   like/RT:    既存値との大きい方（既存行に数値でない値が入っていても CAST で整数に戻す）
         await env.DB.prepare(
             'INSERT INTO tweets' +
             ' (id, tweet_id, text, created_at, image_url, like_count, retweet_count, type)' +
@@ -280,8 +280,8 @@ export async function onRequestPost(context) {
             ' text = excluded.text,' +
             ' created_at = CASE WHEN ?9 = 1 THEN excluded.created_at ELSE tweets.created_at END,' +
             ' image_url = COALESCE(excluded.image_url, tweets.image_url),' +
-            ' like_count = MAX(tweets.like_count, excluded.like_count),' +
-            ' retweet_count = MAX(tweets.retweet_count, excluded.retweet_count),' +
+            ' like_count = MAX(CAST(tweets.like_count AS INTEGER), excluded.like_count),' +
+            ' retweet_count = MAX(CAST(tweets.retweet_count AS INTEGER), excluded.retweet_count),' +
             ' type = excluded.type'
         ).bind(tweetId, tweetId, text.trim(), createdAt, safeImageUrl,
                toCount(like_count), toCount(retweet_count), type, hasCreatedAt ? 1 : 0)
