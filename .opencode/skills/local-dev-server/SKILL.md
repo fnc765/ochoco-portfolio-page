@@ -102,7 +102,7 @@ R2 はローカルエミュレーション（MinIO 風、`:8788` の binding 経
 
 ```bash
 # ohatsui/.dev.vars
-COLLECT_SECRET=local-dev-secret-xxxx
+COLLECT_SECRET=replace-with-your-local-secret
 ```
 
 `wrangler pages dev` が自動で読み込む。
@@ -110,7 +110,7 @@ COLLECT_SECRET=local-dev-secret-xxxx
 シェル変数で渡す:
 
 ```bash
-COLLECT_SECRET=local-dev-secret-xxxx npx wrangler pages dev . --d1=DB --r2=IMAGES
+COLLECT_SECRET=replace-with-your-local-secret npx wrangler pages dev . --d1=DB --r2=IMAGES
 ```
 
 ### API 動作確認
