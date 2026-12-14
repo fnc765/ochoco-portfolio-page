@@ -52,11 +52,11 @@ export function getTemperatureTint(temperature) {
     const t = Math.max(-100, Math.min(100, Number(temperature) || 0));
     if (t === 0) return null;
     const k = Math.abs(t) / 100;
-    const strong = Math.round(255 * (1 - 0.38 * k));
-    const weak = Math.round(255 * (1 - 0.12 * k));
+    const ch = (amount) => Math.round(255 * (1 - amount * k));
+    // 寒色側は赤を下げすぎると緑より赤が弱くなり、肌が青緑っぽくなるので控えめにする
     return t > 0
-        ? { r: 255, g: weak, b: strong }
-        : { r: strong, g: weak, b: 255 };
+        ? { r: 255, g: ch(0.12), b: ch(0.38) }
+        : { r: ch(0.22), g: ch(0.14), b: 255 };
 }
 
 const temperatureTintCache = new WeakMap();
