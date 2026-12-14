@@ -84,7 +84,7 @@ ochoco-portfolio-page/
 |---------|-------------|------|
 | GET | `/api/tweets` | 全ツイート一覧を取得（D1から） |
 | POST | `/api/collect` | ツイートを収集・D1に保存（認証要） |
-| GET | `/api/fetch-tweet?url=...` | FixTweet API経由でツイート詳細を取得 |
+| GET | `/api/fetch-tweet?url=...` | FixTweet API経由でツイート詳細を取得（認証要） |
 | GET | `/api/refresh-today` | 今日のツイートのいいね/RT数を更新 |
 | GET | `/api/image/<tweet_id>` | R2サムネイル配信。未キャッシュ時はTwitterから取得→R2保存 |
 | GET | `/api/check-today` | 今日のツイート存在確認 |

@@ -1477,7 +1477,11 @@
       showResult('Twitter API からデータを取得中…', null);
 
       try {
-        const res  = await fetch(`/api/fetch-tweet?url=${encodeURIComponent(tweetUrl)}`);
+        const token = getToken();
+        const res  = await fetch(`/api/fetch-tweet?url=${encodeURIComponent(tweetUrl)}`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+        });
+        if (res.status === 401) toggleTokenBox(true);
         const data = await res.json().catch(() => ({}));
 
         if (!res.ok) {

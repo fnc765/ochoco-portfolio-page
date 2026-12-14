@@ -114,10 +114,22 @@ async function fetchTweetFromFxTwitter(tweetUrl) {
     }
 }
 
+/**
+ * ツイートのタイプを判定する（upload_images.py の detect_type と同じ判定）
+ * 登録できるのは GREETING_PATTERN の挨拶語を含むツイートだけなので、挨拶語そのもので判定する。
+ * 「こんばんは」「こんにちは」など本文中の一般語で判定すると、
+ * 「おはちょこ！今夜のこんばんライブ…」のようなおはちょこが konbanchoco になってしまう。
+ */
 function detectType(text) {
-    if (/こんばんちょこ|こんばんは|こんばん/.test(text)) return 'konbanchoco';
-    if (/こんちょこ|こんにちは|こんちゃ/.test(text)) return 'konchoco';
+    if (/こんばんちょこ/.test(text)) return 'konbanchoco';
+    if (/こんちょこ/.test(text)) return 'konchoco';
     return 'ohachoco';
+}
+
+/** いいね数・RT数を 0 以上の整数に正規化（数値でない値は 0。保存時は既存値との MAX を取るので既存値が残る） */
+function toCount(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
 }
 
 function extractTweetId(tweetUrl) {
@@ -238,11 +250,13 @@ export async function onRequestPost(context) {
 
     // created_at の決定
     // IFTTT 形式 "March 15, 2026 at 10:12AM" は Date() でパース可能
-    // パース失敗時はサーバー受信時刻を使用
+    // パース失敗時はサーバー受信時刻を使用（新規登録時のみ。登録済みなら既存の日時を残す）
     let createdAt;
+    let hasCreatedAt = false;
     try {
         const parsed = created_at ? new Date(created_at) : null;
-        createdAt = (parsed && !isNaN(parsed)) ? parsed.toISOString() : new Date().toISOString();
+        hasCreatedAt = Boolean(parsed && !isNaN(parsed));
+        createdAt = hasCreatedAt ? parsed.toISOString() : new Date().toISOString();
     } catch {
         createdAt = new Date().toISOString();
     }
@@ -253,15 +267,27 @@ export async function onRequestPost(context) {
     try {
         const type = isSonota ? 'sonota' : detectType(text);
 
+        // 登録済みツイートの送り直しで投稿日時・画像を消さないよう UPSERT
+        // (upload_images.py の insert_tweet_to_d1 と同じ方針)
+        //   created_at: 日時が送られた/取得できたときだけ更新（?9 = 1）
+        //   image_url:  新しい URL がなければ既存を残す
+        //   like/RT:    既存値との大きい方
         await env.DB.prepare(
-            'INSERT OR REPLACE INTO tweets' +
+            'INSERT INTO tweets' +
             ' (id, tweet_id, text, created_at, image_url, like_count, retweet_count, type)' +
-            ' VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)'
+            ' VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)' +
+            ' ON CONFLICT(id) DO UPDATE SET' +
+            ' text = excluded.text,' +
+            ' created_at = CASE WHEN ?9 = 1 THEN excluded.created_at ELSE tweets.created_at END,' +
+            ' image_url = COALESCE(excluded.image_url, tweets.image_url),' +
+            ' like_count = MAX(tweets.like_count, excluded.like_count),' +
+            ' retweet_count = MAX(tweets.retweet_count, excluded.retweet_count),' +
+            ' type = excluded.type'
         ).bind(tweetId, tweetId, text.trim(), createdAt, safeImageUrl,
-               like_count ?? 0, retweet_count ?? 0, type)
+               toCount(like_count), toCount(retweet_count), type, hasCreatedAt ? 1 : 0)
          .run();
 
-        console.log(`[collect] 保存: ${tweetId} [${type}] ${createdAt.slice(0, 10)}`);
+        console.log(`[collect] 保存: ${tweetId} [${type}] ${hasCreatedAt ? createdAt.slice(0, 10) : '日時なし'}`);
 
         // R2 にサムネイルをキャッシュ（ベストエフォート、レスポンスをブロックしない）
         if (safeImageUrl && env.IMAGES) {

@@ -4,6 +4,8 @@
  * 本文・画像・投稿日・エンゲージメントを取得する。
  * API キー不要・無料。
  *
+ * 認証: COLLECT_SECRET による Bearer トークン認証必須（/admin からのみ利用。無料枠の浪費防止）
+ *
  * 対応URL形式:
  *   https://x.com/ochoco0215/status/12345
  *   https://x.com/i/status/12345
@@ -20,6 +22,29 @@
  *     "retweet_count": 0
  *   }
  */
+
+/** トークンと秘密をSHA-256でハッシュ化して定数時間比較（長さ漏洩防止） */
+async function timingSafeCompare(token, secret) {
+    const enc = new TextEncoder();
+    const [hashA, hashB] = await Promise.all([
+        crypto.subtle.digest('SHA-256', enc.encode(token)),
+        crypto.subtle.digest('SHA-256', enc.encode(secret)),
+    ]);
+    return crypto.subtle.timingSafeEqual(hashA, hashB);
+}
+
+async function authorize(request, env) {
+    const secret = env.COLLECT_SECRET;
+    if (!secret) {
+        return Response.json({ error: 'COLLECT_SECRET not configured' }, { status: 503 });
+    }
+    const authHeader = request.headers.get('Authorization') ?? '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    if (!token || !(await timingSafeCompare(token, secret))) {
+        return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return null;
+}
 
 /** ツイート ID からクリーンな FixTweet API URL を構築 */
 function buildFxTwitterUrl(tweetId) {
@@ -54,7 +79,10 @@ function parseTweetFields(tweet, tweetId) {
     };
 }
 
-export async function onRequestGet({ request }) {
+export async function onRequestGet({ request, env }) {
+    const authError = await authorize(request, env);
+    if (authError) return authError;
+
     const url = new URL(request.url);
     const tweetUrl = url.searchParams.get('url');
 
