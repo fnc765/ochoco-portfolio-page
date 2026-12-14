@@ -1191,6 +1191,9 @@ function syncFrameTextLayer() {
     const dateLocEl = document.getElementById('frame-date-location');
     dateLocEl.querySelector('.meta-date-text').textContent = formatDateMMDDYYYY(inputDate.value);
     dateLocEl.querySelector('.meta-loc-text').textContent = inputLocation.value;
+    // 場所が空のときは場所アイコンも隠す (保存画像と同じ見え方にする)
+    const locIcon = dateLocEl.querySelector('.fa-location-dot');
+    if (locIcon) locIcon.style.display = inputLocation.value ? '' : 'none';
     dateLocEl.style.display = (inputDate.value || inputLocation.value) ? '' : 'none';
 }
 
