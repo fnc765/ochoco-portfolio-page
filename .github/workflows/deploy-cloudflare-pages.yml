@@ -188,6 +188,9 @@ jobs:
       - name: Post-deploy validation - fetch-tweet API
         continue-on-error: true
         shell: bash
+        env:
+          # /api/fetch-tweet は COLLECT_SECRET の Bearer 認証必須
+          COLLECT_SECRET: ${{ secrets.COLLECT_SECRET }}
         run: |
           set +e
           ACCOUNT_ID="${{ steps.cf-account.outputs.account_id }}"
@@ -218,7 +221,8 @@ jobs:
           echo "=== エンドポイント検証 ==="
           echo "API URL: $API_URL"
 
-          HTTP_CODE=$(curl -s -o /tmp/fetch_response.txt -w "%{http_code}" "$API_URL")
+          HTTP_CODE=$(curl -s -o /tmp/fetch_response.txt -w "%{http_code}" \
+            -H "Authorization: Bearer ${COLLECT_SECRET}" "$API_URL")
           echo "HTTP ステータス: $HTTP_CODE"
 
           RESPONSE=$(cat /tmp/fetch_response.txt)
