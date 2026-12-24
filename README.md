@@ -41,6 +41,7 @@ ochoco-portfolio-page/
 ├── .github/workflows/           # CI/CD（GitHub Actions）
 │   ├── deploy-cloudflare-pages.yml   # 自動デプロイ
 │   ├── refresh-today-tweets.yml      # 1時間ごと自動更新
+│   ├── prune-posted-candidates.yml   # 1時間ごとに投稿済みの未投稿候補を外す
 │   └── check-ohatsui-today.yml       # 日次整合性チェック
 │
 ├── archive/                     # Twitterアーカイブデータ
@@ -98,6 +99,15 @@ ochoco-portfolio-page/
 - **スケジュール**: JST 6:00〜23:00 の毎時00分（UTC 21:00〜14:00）
 - **実行内容**: `GET /api/refresh-today` を呼び出し、いいね数・RT数を更新
 - **手動実行**: `workflow_dispatch` で可能
+
+### 投稿済みの未投稿候補を外す（`prune-posted-candidates.yml`）
+
+管理画面の未投稿候補のうち、すでに投稿した画像を R2 から外します。PC の `sync_candidates.py` も同じ掃除をしますが、こちらは PC が止まっていても動きます。
+
+- **スケジュール**: JST 6:10〜23:10 の毎時10分
+- **実行内容**: `ohatsui/collector/prune_posted_candidates.py` が直近 30 件の投稿画像と候補のサムネイルを照合し、同じ画像の候補を `DELETE /api/candidates/:id` で外す
+- **手動実行**: `workflow_dispatch` で可能（`dry_run` にチェックを入れると、削除せず判定結果だけ表示）
+- **歯止め**: 1 回の実行で 30 枚を超える候補が投稿済みと判定されたら、何も削除せずに失敗する
 
 ---
 

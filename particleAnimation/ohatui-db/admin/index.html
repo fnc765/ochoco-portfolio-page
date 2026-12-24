@@ -1173,7 +1173,7 @@
           <option value="oldest">古い順</option>
           <option value="random">ランダム</option>
         </select>
-        <button type="button" class="secondary" id="cand-reload-btn" onclick="loadCandidates()">↻ 更新</button>
+        <button type="button" class="secondary" id="cand-reload-btn" onclick="reloadCandidates()">↻ 更新</button>
       </div>
     </div>
 
@@ -1990,6 +1990,12 @@
       }
     }
 
+    /** 「更新」: 候補だけでなく直近のおはついも取り直す（開きっぱなしのタブで古いままにならないように） */
+    function reloadCandidates() {
+      loadRecentTweets();
+      return loadCandidates();
+    }
+
     function updateCandidateSummary() {
       const totalBytes = candidateItems.reduce(
         (sum, x) => sum + (x.full_bytes || 0) + (x.thumb_bytes || 0),
@@ -2402,17 +2408,31 @@
       if (ok) closeModal();
     }
 
+    /**
+     * 候補の削除リクエストを1件ずつ順番に送る。
+     * サーバーは manifest.json を読んで書き戻すので、同時に送ると片方の削除が打ち消される。
+     */
+    let candidateDeleteChain = Promise.resolve();
+    function queueCandidateDelete(id) {
+      const send = async () => {
+        const res = await fetch(`/api/candidates/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${getToken()}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        return { res, data };
+      };
+      const result = candidateDeleteChain.then(send);
+      candidateDeleteChain = result.catch(() => {});
+      return result;
+    }
+
     async function dismissCandidate(item) {
       if (!confirm(`「${item.filename || item.id}」を未投稿候補から外しますか？\n（R2 から削除され、次回の自動同期でも再登録されません）`)) {
         return false;
       }
-      const token = getToken();
       try {
-        const res = await fetch(`/api/candidates/${encodeURIComponent(item.id)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const data = await res.json().catch(() => ({}));
+        const { res, data } = await queueCandidateDelete(item.id);
         if (!res.ok) {
           showCandStatus(`削除エラー (HTTP ${res.status}): ${data.error ?? ''}`, false);
           return false;

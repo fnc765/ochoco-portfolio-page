@@ -1,0 +1,68 @@
+name: Prune Posted Candidates
+
+# 投稿済みになった未投稿候補を R2 から外す。
+# これまでは PC の sync_candidates.py だけが掃除していたため、PC が止まっている間に
+# 投稿した画像が候補に残り続けていた。
+#
+# 毎日 JST 6:10〜23:10 の毎時10分に実行 (UTC 21:10〜14:10)
+# cron は UTC 基準なので JST-9h で設定（refresh-today-tweets.yml の 10 分後）
+on:
+  schedule:
+    - cron: '10 21-23,0-14 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '削除せず、投稿済みと判定した候補を表示するだけにする'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# 候補の削除はサーバー側で manifest.json を読んで書き戻すため、同時に走らせない
+concurrency:
+  group: prune-posted-candidates
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install pillow requests
+
+      # 計算済みハッシュを引き継ぎ、新しい候補・投稿のぶんだけ画像を取得する
+      - name: Restore hash cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/posted-hashes.json
+          key: posted-hashes-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: posted-hashes-
+
+      - name: Prune posted candidates
+        id: prune
+        env:
+          COLLECT_SECRET: ${{ secrets.COLLECT_SECRET }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ARGS=(--cache-file .cache/posted-hashes.json)
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          python ohatsui/collector/prune_posted_candidates.py "${ARGS[@]}"
+
+      - name: Save hash cache
+        if: always() && steps.prune.outputs.cache_changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/posted-hashes.json
+          key: posted-hashes-${{ github.run_id }}-${{ github.run_attempt }}
