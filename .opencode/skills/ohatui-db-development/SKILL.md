@@ -28,6 +28,8 @@ ohatsui/                                 # バックエンド（Cloudflare Pages
 │   └── image/[id].js                    # GET: 画像配信（R2 + Twitter フォールバック）
 ├── collector/                           # 画像一括アップロード等
 │   ├── upload_images.py                 # D1 画像URL取得 → Twitter → R2
+│   ├── sync_candidates.py               # PC の写真フォルダ → 未投稿候補を R2 に同期
+│   ├── prune_posted_candidates.py       # 投稿済みになった候補を外す（GitHub Actions から毎時実行）
 │   ├── import-archive.js                # X アーカイブ → D1 一括インポート
 │   └── requirements.txt                 # pillow, boto3, requests
 ├── migrations/                          # D1 マイグレーション（番号付き .sql）
