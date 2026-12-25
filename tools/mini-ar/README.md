@@ -80,7 +80,7 @@ npm run e2e
 
 ## Cloudflare Pages と非公開素材
 
-[配信ワークフロー](../../.github/workflows/deploy-cloudflare-pages.yml) では、公開側の Actions secret `OCHOCO_MINI_READ_TOKEN` を使います。対象を `fnc765/ochoco-mini` に限定し、Contents の読み取り権限を付けた fine-grained PAT を設定します。標準の `GITHUB_TOKEN` は別の非公開リポジトリを取得できません。トークンは非公開素材の checkout ステップにだけ渡し、Git設定には保存しません。
+[配信ワークフロー](../../.github/workflows/deploy-cloudflare-pages.yml) と[配信を伴わない取得テスト](../../.github/workflows/check-mini-ar-access.yml) は、[同じ取得処理](../../.github/actions/mini-ar-assets/action.yml) を使います。`fnc765/ochoco-mini` に読み取り専用の Deploy Key として公開鍵を登録し、対応する秘密鍵をポートフォリオ側の Actions secret `OCHOCO_MINI_DEPLOY_KEY` に保存します。鍵は非公開リポジトリ全体を読み取れるため、信頼できるワークフローの取得ステップだけに渡し、Git設定には残しません。
 
 CI は親リポジトリで指定したコミットの `Web/mini-ar/` だけを作業ディレクトリに展開します。ビルドキャッシュに保存するのは `dist/` だけです。キャッシュから復元した場合もモデルと画像を配置します。参照先コミットを取得できない場合はサイトのデプロイ前に停止します。
 

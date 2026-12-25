@@ -1,0 +1,36 @@
+name: Fetch pinned Mini AR assets
+description: Check out the private Web assets outside the Pages directory at the recorded gitlink.
+inputs:
+  deploy-key:
+    description: Read-only SSH deploy key for fnc765/ochoco-mini
+    required: true
+outputs:
+  ref:
+    description: Private commit used by the Mini AR build cache
+    value: ${{ steps.pin.outputs.ref }}
+runs:
+  using: composite
+  steps:
+    - name: Read pinned Mini AR revision
+      id: pin
+      shell: bash
+      run: |
+        ref=$(git ls-tree HEAD -- assets/ochoco-mini | awk '$1 == "160000" { print $3 }')
+        test -n "$ref"
+        echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+    - name: Fetch Mini AR assets
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        repository: fnc765/ochoco-mini
+        ref: ${{ steps.pin.outputs.ref }}
+        ssh-key: ${{ inputs.deploy-key }}
+        ssh-strict: true
+        persist-credentials: false
+        path: assets/ochoco-mini
+        sparse-checkout: /Web/mini-ar/
+        sparse-checkout-cone-mode: false
+
+    - name: Verify private revision
+      shell: bash
+      run: test "$(git -C assets/ochoco-mini rev-parse HEAD)" = "${{ steps.pin.outputs.ref }}"

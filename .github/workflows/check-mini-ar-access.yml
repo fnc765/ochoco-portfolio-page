@@ -1,0 +1,38 @@
+name: Check Mini AR asset access
+
+on:
+  push:
+    branches: [feat/mini-chiffon-ar]
+    paths:
+      - '.github/actions/mini-ar-assets/**'
+      - '.github/workflows/check-mini-ar-access.yml'
+      - '.gitmodules'
+      - 'assets/ochoco-mini'
+      - 'tools/mini-ar/assets.mjs'
+      - 'tools/mini-ar/src/outfits.js'
+      - 'tools/mini-ar/src/motions.js'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch pinned Mini AR assets
+        uses: ./.github/actions/mini-ar-assets
+        with:
+          deploy-key: ${{ secrets.OCHOCO_MINI_DEPLOY_KEY }}
+
+      - name: Validate models and thumbnails without publishing
+        run: |
+          node tools/mini-ar/assets.mjs
+          for folder in models looks moves; do
+            echo "$folder: $(find "particleAnimation/mini-ar/$folder" -type f | wc -l)"
+          done
