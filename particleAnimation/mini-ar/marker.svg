@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" width="480" height="480">
+  <title>ミニシフォン AR お試しマーカー</title>
+  <path fill="white" d="M0 0h480v480H0z"/>
+  <path d="M48 48h384v384H48z"/>
+  <path fill="white" d="M120 120h240v240H120z"/>
+  <path d="M240 305C195 265 160 240 160 203C160 157 215 148 240 183C265 148 320 157 320 203C320 240 285 265 240 305Z"/>
+  <path fill="white" d="M231 239q14 0 14-21q0 21 14 21q-14 0-14 21q0-21-14-21Z"/>
+  <path d="M136 136h30v30h-30zM315 314h29v29h-29z"/>
+</svg>

@@ -7,6 +7,9 @@ on:
       - ohatui-db
     paths:
       - 'particleAnimation/**'
+      - 'tools/mini-ar/**'
+      - '.gitmodules'
+      - 'assets/ochoco-mini'
       - 'ohatsui/functions/**'
       - 'ohatsui/test/**'
       - '.github/workflows/deploy-cloudflare-pages.yml'
@@ -24,6 +27,69 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Check out only the selected private tree outside the Pages directory.
+      # Follow the gitlink, never the current tip of the private default branch.
+      - name: Read pinned Mini AR revision
+        id: mini-assets
+        run: |
+          ref=$(git ls-tree HEAD -- assets/ochoco-mini | awk '$1 == "160000" { print $3 }')
+          test -n "$ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch Mini AR assets
+        uses: actions/checkout@v4
+        env:
+          CF_API_TOKEN: ''
+        with:
+          repository: fnc765/ochoco-mini
+          ref: ${{ steps.mini-assets.outputs.ref }}
+          token: ${{ secrets.OCHOCO_MINI_READ_TOKEN }}
+          persist-credentials: false
+          path: assets/ochoco-mini
+          sparse-checkout: /Web/mini-ar/
+          sparse-checkout-cone-mode: false
+
+      # Unrelated site updates can reuse the exact tested AR build. Never
+      # substitute a previous revision or deploy the page without its bundle.
+      - name: Restore Mini AR build
+        id: mini-ar
+        uses: actions/cache@v4
+        with:
+          path: particleAnimation/mini-ar/dist
+          key: mini-ar-v2-${{ steps.mini-assets.outputs.ref }}-${{ hashFiles('tools/mini-ar/**', 'particleAnimation/mini-ar/**') }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tools/mini-ar/package-lock.json
+
+      # Only dist/ is cached. Always prepare models and thumbnails separately.
+      - name: Stage Mini AR assets for a cached bundle
+        if: steps.mini-ar.outputs.cache-hit == 'true'
+        env:
+          CF_API_TOKEN: ''
+        run: node tools/mini-ar/assets.mjs
+
+      - name: Cache verified hand model
+        if: steps.mini-ar.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: particleAnimation/mini-ar/dist/hand_landmarker.task
+          key: mini-ar-hand-fbc2a30080c3c557
+
+      - name: Build Mini AR
+        if: steps.mini-ar.outputs.cache-hit != 'true'
+        env:
+          CF_API_TOKEN: ''
+        working-directory: tools/mini-ar
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          npm run build
 
       - name: Set Cloudflare Account ID
         id: cf-account

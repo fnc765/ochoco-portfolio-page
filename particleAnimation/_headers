@@ -18,3 +18,8 @@
 /print-photo/*
   ! Cache-Control
   Cache-Control: public, max-age=0, must-revalidate
+
+# Revalidate the AR page, workers and model assets together.
+/mini-ar/*
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate

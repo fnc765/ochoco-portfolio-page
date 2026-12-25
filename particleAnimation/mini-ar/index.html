@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#fff4f2" />
+    <meta
+      name="description"
+      content="名刺にかざすとミニシフォンが登場。指先で遊んだり、一緒に写真を撮ったりしよう！"
+    />
+    <title>ミニシフォン AR ｜ おちょこ</title>
+    <link rel="icon" type="image/png" href="./looks/sailor.png" />
+    <link rel="stylesheet" href="./style.css" />
+    <script defer src="./dist/app.js"></script>
+  </head>
+  <body data-mode="preview">
+    <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="dance-icon" viewBox="0 0 24 24">
+        <path d="M9 17V6l11-3v11M9 10l11-3" />
+        <ellipse cx="6" cy="18" rx="3" ry="2.6" />
+        <ellipse cx="17" cy="15" rx="3" ry="2.6" />
+      </symbol>
+      <symbol id="grid-icon" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="7" height="7" rx="2" />
+        <rect x="14" y="3" width="7" height="7" rx="2" />
+        <rect x="3" y="14" width="7" height="7" rx="2" />
+        <rect x="14" y="14" width="7" height="7" rx="2" />
+      </symbol>
+      <symbol id="camera" viewBox="0 0 24 24">
+        <path d="M3 7h3l2-3h8l2 3h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 1-2Z" />
+        <circle cx="12" cy="13" r="4" />
+      </symbol>
+      <symbol id="shirt" viewBox="0 0 24 24">
+        <path d="m8 3-6 3 2 5 3-1v11h10V10l3 1 2-5-6-3a4 4 0 0 1-8 0Z" />
+      </symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="x" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></symbol>
+      <symbol id="finger" viewBox="0 0 24 24">
+        <path
+          d="M9 14V5a2 2 0 0 1 4 0v6c0-2 4-2 4 0v1c2-1 4 0 4 2v2a6 6 0 0 1-6 6h-2a6 6 0 0 1-5-2L3 14a2 2 0 0 1 3-3l3 3ZM4 3l1 1m0 3H3m14-4-1 1"
+        />
+      </symbol>
+      <symbol id="wave" viewBox="0 0 24 24">
+        <path
+          d="M10 12 6 6q-1-3 2-2l4 5-2-5q0-3 3-1l3 6-1-4q1-3 3 0l3 8a7 7 0 0 1-11 8l-6-6c-2-2 0-4 2-3l2 1-4-5q0-3 2-2M2 18q1 3 4 4M20 2l2 3"
+        />
+      </symbol>
+      <symbol id="heart" viewBox="0 0 24 24">
+        <path d="M12 21C9 18 2 14 2 8a5.5 5.5 0 0 1 10-3 5.5 5.5 0 0 1 10 3c0 6-7 10-10 13Z" />
+      </symbol>
+      <symbol id="jump" viewBox="0 0 24 24">
+        <path d="M5 17Q7 8 17 5l-3 6m3-6-6-1M9 18l4-5m4 2 1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3ZM4 4v4M2 6h4" />
+      </symbol>
+      <symbol id="save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M3 16v4h18v-4" /></symbol>
+      <symbol id="help" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9.5" />
+        <path d="M9 9c0-4 6-4 6-.5 0 2.5-3 2.5-3 5m0 3h.01" />
+      </symbol>
+    </svg>
+    <main>
+      <div id="view">
+        <video id="feed" muted playsinline></video>
+        <canvas id="floor"></canvas>
+        <canvas id="model" aria-label="ミニシフォンの3Dモデル"></canvas>
+        <canvas id="effects"></canvas>
+        <div id="finder" hidden><i></i><i></i><i></i><i></i></div>
+      </div>
+      <header>
+        <div class="brand">
+          <svg viewBox="0 0 64 54" class="logo" aria-hidden="true">
+            <path fill="#ed4866" d="M25 23 12 48l10-3 5 7 6-27 8 27 4-8 10 2-17-25Z" />
+            <path
+              fill="#fd6a80"
+              stroke="#d8415c"
+              stroke-width="3"
+              d="M32 17C4-5 2 3 4 23c1 12 6 14 28 1 19 11 29 13 29-6C61 1 58-4 32 17Z"
+            />
+            <path stroke="#ffb8b6" stroke-width="4" stroke-linecap="round" d="M12 10l8 4m24 0 8-4" />
+            <rect
+              x="25"
+              y="13"
+              width="15"
+              height="15"
+              rx="6"
+              fill="#ed4866"
+              stroke="#d8415c"
+              stroke-width="3"
+            />
+          </svg>
+          <h1>ミニシフォン <b>AR</b></h1>
+        </div>
+        <div class="toolbar">
+          <button id="dress" aria-haspopup="dialog">
+            <svg><use href="#shirt" /></svg><span>赤リボンセーラー</span><svg><use href="#down" /></svg>
+          </button>
+          <button id="guide" class="round" aria-label="遊び方" aria-haspopup="dialog">
+            <svg><use href="#help" /></svg>
+          </button>
+        </div>
+      </header>
+      <div id="status" role="status">お着替え中…</div>
+      <div id="say" hidden aria-hidden="true"></div>
+      <div class="preview-controls">
+        <div id="playbar" hidden>
+          <button id="dance" aria-pressed="false">
+            <svg><use href="#dance-icon" /></svg><span>ダンス</span>
+          </button>
+          <button data-action="come">
+            <svg><use href="#heart" /></svg>おいで
+          </button>
+          <button id="show-moves" aria-haspopup="dialog">
+            <svg><use href="#grid-icon" /></svg>しぐさ
+          </button>
+        </div>
+        <div id="actions">
+          <button data-action="wave">
+            <svg><use href="#wave" /></svg>おてふり
+          </button>
+          <button data-action="poke">
+            <svg><use href="#finger" /></svg>つんつん
+          </button>
+          <button data-action="jump">
+            <svg><use href="#jump" /></svg>ジャンプ
+          </button>
+          <button data-action="pet">
+            <svg><use href="#heart" /></svg>なでなで
+          </button>
+        </div>
+        <button id="start" class="main" disabled>
+          <svg><use href="#camera" /></svg>カメラで召喚する
+        </button>
+        <p>名刺にかざしてね。初回は約19 MB読み込むよ</p>
+      </div>
+      <div id="live" hidden>
+        <button id="mode">マーカーなしで置く</button>
+        <div class="capture">
+          <button class="round" id="exit" aria-label="カメラを閉じる">
+            <svg><use href="#x" /></svg>
+          </button>
+          <button id="snap" aria-label="写真を撮る" disabled></button>
+          <button class="round" id="hand" aria-label="指先トラッキング" aria-pressed="true">
+            <svg><use href="#finger" /></svg>
+          </button>
+        </div>
+      </div>
+      <div id="notice" role="alert" hidden></div>
+    </main>
+
+    <dialog id="moves" aria-labelledby="moves-title">
+      <div class="heading">
+        <h2 id="moves-title">しぐさを選ぶ</h2>
+        <button aria-label="閉じる" class="round close">
+          <svg><use href="#x" /></svg>
+        </button>
+      </div>
+      <div id="move-list"></div>
+    </dialog>
+    <dialog id="closet" aria-labelledby="closet-title">
+      <div class="heading">
+        <h2 id="closet-title">お着替え</h2>
+        <button aria-label="閉じる" class="round close">
+          <svg><use href="#x" /></svg>
+        </button>
+      </div>
+      <div id="outfits"></div>
+    </dialog>
+    <dialog id="help-sheet" aria-labelledby="help-title">
+      <div class="heading">
+        <h2 id="help-title">遊び方</h2>
+        <button aria-label="閉じる" class="round close">
+          <svg><use href="#x" /></svg>
+        </button>
+      </div>
+      <ol>
+        <li>
+          <b>ミニシフォンを呼ぶ</b
+          ><br />名刺を机に置き、印刷されたシフォンの頭を奥にしてね。黒い四角と白い余白を映すと、名刺の上に立つよ。手前から斜めにのぞくと顔が、真上からは頭が見えるよ。名刺がないときは「マーカーなしで置く」を選んでね。
+        </li>
+        <li>
+          <b>人差し指を近づける</b
+          ><br />手のひら全体をカメラに映して、指先のハートを顔や手に近づけよう。パーでおてふり、ピースで決めポーズ、親指を立てるとジャンプ！画面を直接タッチしても遊べるよ。
+        </li>
+        <li>
+          <b>おいでとダンス</b
+          ><br />手のひらをシフォンのそばで少し止めると、近くまでとことこ。離すと元の位置に戻るよ。「おいで」でも呼べるよ。「ダンス」は3種類の振り付けを順にくり返すよ。止めるときはもう一度タップ。「しぐさ」で好きな動きをひとつずつ試してね。
+        </li>
+        <li>
+          <b>一緒に撮影する</b
+          ><br />左右のドラッグで回転、指2本で大きさを調整。白いシャッターを押して、写真を保存しよう。
+        </li>
+      </ol>
+      <p>
+        手の認識データは初回に約19
+        MB読み込みます。映像と手の動きは端末内で処理します。カメラを閉じると解析も停止します。
+      </p>
+      <a href="./marker.svg" target="_blank" rel="noopener">お試し用マーカーを開く ↗</a>
+      <a href="./dist/licenses.txt" target="_blank" rel="noopener">ライセンス</a>
+    </dialog>
+    <dialog id="photo" aria-labelledby="photo-title">
+      <div class="heading">
+        <h2 id="photo-title">記念写真</h2>
+        <button aria-label="閉じる" class="round close">
+          <svg><use href="#x" /></svg>
+        </button>
+      </div>
+      <img id="shot" alt="撮影したミニシフォンとの写真" />
+      <div class="save">
+        <button id="share" hidden>共有</button
+        ><a id="download" class="main" download="mini-chiffon.png"
+          ><svg><use href="#save" /></svg>写真を保存</a
+        >
+      </div>
+    </dialog>
+    <noscript>ミニシフォンの表示にはJavaScriptを有効にしてね。</noscript>
+  </body>
+</html>

@@ -1,0 +1,209 @@
+import { project } from './spatial.js'
+import { dances, moves } from './motions.js'
+const tau = Math.PI * 2
+function shape(path) {
+  let cached
+  return () => (cached ??= new Path2D(path))
+}
+const heart = shape('M0 8Q-11 0 -7 -5Q-4 -9 0 -5Q4 -9 7 -5Q11 0 0 8Z')
+const star = shape('M0 -10Q1 -1 8 0Q1 1 0 10Q-1 1 -8 0Q-1 -1 0 -10Z')
+
+function stamp(c, shape, x, y, scale, color, angle = 0) {
+  c.save()
+  c.translate(x, y)
+  c.rotate(angle)
+  c.scale(scale, scale)
+  c.fillStyle = color
+  c.fill(shape())
+  c.restore()
+}
+
+function circle(c, r, width, color) {
+  c.strokeStyle = color
+  c.lineWidth = width
+  c.beginPath()
+  c.arc(0, 0, r, 0, tau)
+  c.stroke()
+}
+
+export class Effects {
+  constructor(base, front) {
+    this.base = base.getContext('2d')
+    this.front = front.getContext('2d')
+    this.bursts = []
+  }
+
+  resize(w, h, dpr) {
+    this.w = w
+    this.h = h
+    for (const c of [this.base, this.front]) {
+      c.canvas.width = Math.round(w * dpr)
+      c.canvas.height = Math.round(h * dpr)
+      c.setTransform(dpr, 0, 0, dpr, 0, 0)
+    }
+  }
+
+  burst(time, x, y, big = false) {
+    if (this.bursts.length > 4) this.bursts.shift()
+    this.bursts.push({ time, x, y, big })
+  }
+
+  draw(t, pose, finger, preview, reduced, avatar, actor) {
+    const { x, y, size } = pose
+    const c = this.base,
+      f = this.front
+    for (const ctx of [c, f]) ctx.clearRect(0, 0, this.w, this.h)
+    const clock = reduced ? 0 : t
+    if (size > 1 && !pose.card) {
+      c.save()
+      c.translate(x, y)
+      c.scale(size / 200, size / 200)
+      if (preview) {
+        for (let i = 0; i < 12; i++) {
+          const a = (i * tau) / 12 + 0.35
+          const px = Math.cos(a) * (89 + (i % 3) * 14)
+          const py = Math.sin(a) * 89 - 101 + 3 * Math.sin(i + clock)
+          stamp(
+            c,
+            i % 4 ? star : heart,
+            px,
+            py,
+            0.55 + 0.17 * Math.sin(i + clock * 2),
+            ['#fffdf6', '#ffb887', '#fff', '#fa96a7'][i % 4],
+            (i % 3) * 0.21,
+          )
+        }
+      }
+      c.scale(1, 0.24)
+      drawCircle(c, clock)
+      c.restore()
+      c.save()
+      c.translate(avatar.x, avatar.y)
+      c.scale(avatar.size / 200, (avatar.size * 0.24) / 200)
+      drawShadow(c)
+      c.restore()
+    }
+    if (!reduced && actor && size > 1) accent(f, avatar, actor.action, t - actor.start)
+    if (finger) {
+      f.save()
+      f.translate(finger.x, finger.y)
+      circle(f, 13, 3, '#fff8eb')
+      circle(f, 10, 2, '#f66587')
+      stamp(f, heart, 0, 0, 0.73, '#fc688e')
+      f.restore()
+    }
+    this.bursts = this.bursts.filter((b) => t - b.time < 1.15)
+    if (!reduced && size > 1) {
+      for (const b of this.bursts) {
+        const p = (t - b.time) / 1.15
+        f.globalAlpha = Math.min(1, (1 - p) * 2)
+        for (let i = 0; i < (b.big ? 16 : 8); i++) {
+          const a = i * 2.4
+          const r = (b.big ? 0.62 : 0.25) * size * (1 - (1 - p) ** 3)
+          stamp(
+            f,
+            i % 2 ? heart : star,
+            b.x + r * Math.cos(a),
+            b.y - r * 0.66 * Math.sin(a) - size * p * 0.22,
+            (0.7 + 0.5 * Math.sin(i)) * Math.sin(p * Math.PI) ** 0.45,
+            ['#fffefa', '#ff6d92', '#ffca57', '#ff97ae'][i % 4],
+            Math.sin(a + p * 5) * 0.45,
+          )
+        }
+      }
+      f.globalAlpha = 1
+    }
+  }
+}
+
+export function drawCircle(c, clock) {
+  const shine = c.createRadialGradient(0, 0, 14, 0, 0, 104)
+  shine.addColorStop(0, '#fffaf3e0')
+  shine.addColorStop(0.7, '#fff0f580')
+  shine.addColorStop(1, '#fffde900')
+  c.fillStyle = shine
+  c.fillRect(-110, -110, 220, 220)
+  c.rotate(clock * 0.18)
+  circle(c, 83, 2.5, '#fffdf6ee')
+  circle(c, 76, 1.2, '#f792a7b0')
+  circle(c, 65, 1.5, '#fffdf6ee')
+  for (let i = 0; i < 24; i++) {
+    c.rotate(tau / 24)
+    stamp(
+      c,
+      i % 3 === 0 ? heart : star,
+      71,
+      0,
+      i % 3 ? 0.27 : 0.57,
+      i % 3 ? '#ffffff' : '#f67e99',
+      Math.PI / 2,
+    )
+  }
+}
+
+export function drawShadow(c) {
+  const shade = c.createRadialGradient(0, 0, 1, 0, 0, 47)
+  shade.addColorStop(0, '#7a34496a')
+  shade.addColorStop(1, '#9e506600')
+  c.fillStyle = shade
+  c.fillRect(-50, -50, 100, 100)
+}
+
+// Keep the small cues in the character's screen space, including during
+// a visit. They are decorative and don't cover the face in saved photos.
+function accent(ctx, pose, action, age) {
+  const duration = moves[action]?.duration
+  if (!duration || age < 0 || age > duration) return
+  const p = age / duration,
+    { size } = pose
+  const head = project(pose, 0, 0.78)
+  const scale = Math.min(1.5, size / 240)
+  const flicker = Math.sin(Math.PI * p)
+  ctx.save()
+  ctx.translate(head.x, head.y)
+  ctx.scale(scale, scale)
+  ctx.globalAlpha = Math.min(1, flicker * 3)
+  if (dances.includes(action) || action === 'clap' || action === 'five') {
+    for (let i = 0; i < 6; i++) {
+      const a = (age * 0.96 + i / 6) * tau
+      stamp(
+        ctx,
+        i % 3 ? star : heart,
+        (i % 2 ? -1 : 1) * (78 + 13 * Math.sin(a)),
+        6 + i * 12 + 17 * Math.cos(a),
+        0.4 + 0.37 * Math.cos(a),
+        i % 3 ? '#ffb126' : '#fd5983',
+        a * 0.26,
+      )
+    }
+  } else if (['kiss', 'hug', 'blush', 'come'].includes(action)) {
+    for (let i = 0; i < 3; i++) {
+      const q = (p - (action === 'kiss' ? 0.39 : 0.2) - 0.09 * i) * 2.6
+      if (q < 0 || q > 1) continue
+      stamp(
+        ctx,
+        heart,
+        (i % 2 ? -1 : 1) * (36 + 44 * q),
+        18 - q * 95,
+        Math.sin(Math.PI * q) * (1.6 - 0.23 * i),
+        i === 1 ? '#ff96ac' : '#f84270',
+        0.3 * Math.sin(q * 5),
+      )
+    }
+  } else if (['doze', 'tilt', 'startle', 'sneeze', 'pout'].includes(action)) {
+    const sleepy = action === 'doze'
+    ctx.lineJoin = 'round'
+    ctx.lineWidth = 4
+    ctx.strokeStyle = '#fff'
+    ctx.fillStyle = sleepy ? '#8960ab' : '#df486b'
+    ctx.font = 'bold 24px system-ui,sans-serif'
+    for (let i = 0; i < (sleepy ? 3 : 1); i++) {
+      const text = { doze: 'z', tilt: '?', startle: '!!', sneeze: '…', pout: '×' }[action]
+      const x = 63 + 11 * i,
+        y = -21 - 14 * i + 5 * Math.sin(age * 3 + i)
+      ctx.strokeText(text, x, y)
+      ctx.fillText(text, x, y)
+    }
+  }
+  ctx.restore()
+}

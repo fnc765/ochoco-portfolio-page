@@ -1,0 +1,332 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createDetector, createScanner, detectDetail } from '../src/marker.js'
+import { CardLock, nearAvatar } from '../src/tracking.js'
+import { cover, detailRegion } from '../src/camera.js'
+
+import { code, cardCode } from './qr.mjs'
+
+function frame({
+  type = 'frame',
+  matrix = code,
+  angle = 0,
+  depth = 1,
+  size = 112,
+  gradient = 0,
+  center = 140,
+} = {}) {
+  const width = 280,
+    height = 390
+  const data = new Uint8ClampedArray(width * height * 4)
+  const c = Math.cos(angle),
+    s = Math.sin(angle)
+  for (let i = 0; i < data.length / 4; i++) {
+    const x = (i % width) - center,
+      y = Math.floor(i / width) - 245
+    const u = (x * c + y * s) / size + 0.5,
+      v = (y * c - x * s) / depth / size + 0.5
+    const border = Math.min(u, v, 1 - u, 1 - v)
+    const black =
+      border >= 0 &&
+      (type === 'qr'
+        ? (matrix[Math.floor(v * 25)] >> (24 - Math.floor(u * 25))) & 1
+        : type === 'icon'
+          ? (Math.abs(u - v) > 0.09 && Math.abs(u + v - 1) > 0.09) || border < 0.17
+          : type === 'square' ||
+            border < 0.185 ||
+            (type === 'frame' && Math.hypot(u - 0.46, v - 0.52) < 0.15))
+    const lum = (black ? 19 : border > -0.12 ? 213 : 152) + x * gradient
+    data.set([lum, lum, lum, 255], i * 4)
+  }
+  return { data, width, height }
+}
+
+test('card center and size survive tilt, light differences and movement', () => {
+  const detect = createDetector()
+  for (const angle of [-0.58, 0, 0.4, 0.73, 1.18]) {
+    for (const depth of [1, 0.68]) {
+      const target = detect(frame({ angle, depth, gradient: 0.2, center: 120 }))
+      assert.equal(target?.kind, 'frame')
+      assert.ok(Math.abs(target.x * 280 - 120) < 2)
+      assert.ok(Math.abs(target.y * 390 - 245) < 2)
+      assert.ok(Math.abs(target.size * 280 - 112) < 4)
+      // Test both projected axes directly against the measured contour.
+      for (const p of target.corners) {
+        const x = p.x * 280 - 120,
+          y = p.y * 390 - 245
+        const u = x * Math.cos(angle) + y * Math.sin(angle)
+        const v = y * Math.cos(angle) - x * Math.sin(angle)
+        assert.ok(Math.abs(Math.abs(u) - 56) < 2)
+        assert.ok(Math.abs(Math.abs(v) - 56 * depth) < 2)
+      }
+    }
+  }
+})
+test('QR recognition returns the entire code, not a finder and never a URL', () => {
+  const detect = createDetector()
+  for (const angle of [0, 0.25, -0.44]) {
+    const img = frame({ angle, type: 'qr', size: 100 })
+    assert.equal(detect(img, false), null)
+    const target = detect(img)
+    assert.equal(target?.kind, 'qr')
+    assert.ok(Math.abs(target.x - 0.5) < 0.02)
+    assert.ok(Math.abs(target.size * 280 - 100) < 5)
+    assert.ok(!JSON.stringify(target).includes('https'))
+  }
+})
+test('flat ink, blank borders, clipped targets and plain backgrounds are rejected', () => {
+  const detect = createDetector()
+  for (const type of ['square', 'empty', 'icon']) assert.equal(detect(frame({ type })), null, type)
+  assert.equal(detect(frame({ center: 2 })), null)
+  const blank = frame()
+  blank.data.fill(240)
+  assert.equal(detect(blank), null)
+})
+test('tracking tolerates slow frames, transient occlusion and a single stray detection', () => {
+  const lock = new CardLock()
+  const card = { x: 0.5, y: 0.5, size: 0.2, kind: 'frame' }
+  assert.equal(lock.sample(card, 1), null)
+  assert.equal(lock.sample({ ...card, x: 0.1 }, 20), null)
+  assert.equal(lock.sample(card, 33), null)
+  assert.equal(lock.sample(card, 120), card)
+  assert.equal(lock.sample(null, 2250), card)
+  assert.equal(lock.sample({ ...card, x: NaN }, 2300), card)
+  assert.equal(lock.sample(card, 2450), card)
+  for (const t of [2500, 2600, 3500, 4100]) assert.equal(lock.sample(null, t, true), card)
+  assert.equal(lock.sample(null, 4800, false), card)
+  assert.equal(lock.sample(null, 5400, false), null)
+  lock.sample(card, 5500)
+  lock.sample(card, 5600)
+  for (const t of [6200, 7900, 12000, 14500]) assert.equal(lock.sample(null, t, true), card)
+  assert.equal(lock.sample(null, 15000, true), null)
+  lock.reset()
+  assert.equal(lock.sample(card, 5500), null)
+})
+test('portrait and landscape matches the object-fit cover crop', () => {
+  assert.deepEqual(cover(1280, 720, 360, 720), [460, 0, 360, 720])
+  assert.deepEqual(cover(720, 1280, 1440, 720), [0, 460, 720, 360])
+})
+
+test('small QR crop at native resolution maps to the correct on-screen point', () => {
+  const region = detailRegion(720, 1280, 9 / 16, null)
+  const image = frame({ type: 'qr', size: 90, center: 120 })
+  const loc = detectDetail({ ...region, image })
+  assert.equal(loc.kind, 'qr')
+  assert.ok(Math.abs(loc.x - (region.x + (region.w * 120) / 280)) < 0.01)
+  assert.ok(Math.abs(loc.y - (region.y + (region.h * 245) / 390)) < 0.01)
+  const tracked = detailRegion(1280, 720, 0.5, { x: 0.9, y: 0.94, size: 0.17 })
+  assert.ok(Math.abs(tracked.x + tracked.w - 1) < 0.001)
+  assert.ok(Math.abs(tracked.y + tracked.h - 1) < 0.001)
+})
+
+test('a printed frame wins over an adjacent QR, then tracking holds its original target', () => {
+  const scan = createScanner()
+  const left = frame({ center: 66, size: 82 })
+  const right = frame({ type: 'qr', center: 207, size: 100 })
+  const both = frame({ center: 66, size: 82 })
+  for (let row = 0; row < both.height; row++) {
+    const i = (row * both.width + 140) * 4
+    both.data.set(right.data.subarray(i, i + 140 * 4), i)
+  }
+  const detail = { image: both, x: 0, y: 0, w: 1, h: 1 }
+  const a = scan({ image: both, detail })
+  const b = scan({ image: right, detail: { ...detail, image: right } })
+  assert.equal(a.kind, 'frame')
+  assert.equal(b.kind, 'qr')
+  assert.equal(scan({ image: both, detail, anchor: b }).kind, 'qr')
+  assert.equal(scan({ image: left, anchor: b }), null)
+  assert.equal(scan({ image: right, detail: { ...detail, image: right }, anchor: a }), null)
+  for (const [first, other] of [
+    [a, b],
+    [b, a],
+    [a, { ...a, x: 0.85 }],
+  ]) {
+    const lock = new CardLock()
+    assert.equal(lock.sample(first, 0), null)
+    assert.equal(lock.sample(first, 100), first)
+    for (const time of [230, 355, 500, 880, 1200, 1800, 2500]) {
+      assert.equal(lock.sample(other, time, true), first)
+      assert.equal(lock.anchor, first)
+    }
+    assert.equal(lock.sample(other, 3800, false), null)
+    assert.equal(lock.sample(other, 3900, false), null)
+    assert.equal(lock.sample(other, 3980, false), other)
+  }
+})
+
+test('native crop recovers a small frame and rejects a distant duplicate', () => {
+  const scan = createScanner()
+  const image = frame({ size: 19 })
+  const detail = { x: 0.18, y: 0.31, w: 0.64, h: 0.5, image: frame({ size: 50 }) }
+  assert.equal(scan({ image }), null)
+  const card = scan({ image, detail })
+  assert.equal(card.kind, 'frame')
+  assert.ok(Math.abs(card.x - 0.5) < 0.01)
+  assert.ok(Math.abs(card.y - 0.625) < 0.01)
+  assert.equal(scan({ image, detail, anchor: { ...card, x: 0.9 } }), null)
+  assert.equal(scan({ image, detail, anchor: card }).kind, 'frame')
+})
+
+test('only hands within reach can extend the lifetime of a hidden marker', () => {
+  const pose = { x: 130, y: 460, size: 200 }
+  assert.equal(nearAvatar({ x: 340, y: 125 }, pose), false)
+  assert.equal(nearAvatar({ x: 200, y: 370 }, pose), true)
+  assert.equal(nearAvatar({ x: 130, y: 485 }, pose), true)
+  assert.equal(nearAvatar({ x: 130, y: 240 }, pose), true)
+  assert.equal(nearAvatar(null, pose), false)
+})
+
+// An 80 px QR centered in a 200 px frame. Interrupt the left edge without
+// covering the QR itself, as a finger can during an interaction.
+function printedCard(matrix, covered) {
+  const image = frame({ type: 'qr', size: 80, matrix })
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width; x++) {
+      const edge = Math.max(Math.abs(x - 140), Math.abs(y - 245))
+      if (edge < 50) continue
+      const blocked = covered && x < 87 && Math.abs(y - 245) < 27
+      const lum = blocked ? 167 : edge < 100 ? 15 : 225
+      image.data.set([lum, lum, lum, 255], 4 * (y * image.width + x))
+    }
+  }
+  return image
+}
+
+test('the printed QR preserves the original scale when a fingertip breaks the border', () => {
+  const scan = createScanner()
+  const clear = printedCard(cardCode, false)
+  const anchor = scan({ image: clear })
+  assert.equal(anchor.kind, 'frame')
+  const image = printedCard(cardCode, true)
+  const detail = { image, x: 0, y: 0, w: 1, h: 1 }
+  assert.equal(scan({ image, anchor }), null)
+  for (const prior of [anchor, null]) {
+    const target = scan({ image, detail, anchor: prior })
+    assert.equal(target?.kind, 'frame')
+    assert.equal(target.fromCode, true)
+    assert.ok(Math.abs(target.size - anchor.size) < 0.03)
+    assert.ok(Math.hypot(target.x - anchor.x, target.y - anchor.y) < 0.01)
+    assert.ok(!JSON.stringify(target).includes('https'))
+  }
+})
+
+test('neither a standalone copy of the card URL nor another code can impersonate this frame', () => {
+  const plain = frame({ type: 'qr', size: 100, matrix: cardCode })
+  const { data } = plain
+  for (let i = 0; i < data.length; i += 4) if (data[i] === 152) data.fill(225, i, i + 3)
+  const detect = createDetector()
+  assert.equal(detect(plain).kind, 'qr')
+  const other = printedCard(code, true)
+  assert.equal(detect(other).kind, 'qr')
+  const anchor = detect(printedCard(cardCode, false))
+  assert.equal(
+    createScanner()({ image: other, anchor, detail: { image: other, x: 0, y: 0, w: 1, h: 1 } }),
+    null,
+  )
+})
+
+test('the native detail crop keeps QR pixels sharp without shifting the detected center', () => {
+  const region = detailRegion(720, 1280, 390 / 800, { x: 0.5, y: 660 / 1280, size: 0.22 })
+  assert.ok(region.source.every(Number.isInteger))
+  assert.equal(region.edge, region.source[2])
+  assert.equal(region.edge, region.source[3])
+  assert.ok(Math.abs(region.x * 624 + 48 - region.source[0]) < 1e-6)
+  assert.ok(Math.abs(region.y * 1280 - region.source[1]) < 1e-6)
+})
+
+// Use the same frame-to-code ratio as the printed business card. Rotate
+// both together so even a cold acquisition has to find the printed top.
+function turnedCard(degrees, mask = false) {
+  const angle = (degrees * Math.PI) / 180
+  const size = 176
+  const image = frame({ type: 'qr', size: size * 0.4, matrix: cardCode, angle })
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width; x++) {
+      const u = (x - 140) * Math.cos(angle) + (y - 245) * Math.sin(angle)
+      const v = (y - 245) * Math.cos(angle) - (x - 140) * Math.sin(angle)
+      const d = Math.max(Math.abs(u), Math.abs(v)) / size
+      if (d < 0.25 && !mask) continue
+      const lum = d < 0.25 ? (Math.hypot(u, v) < 29 ? 145 : 226) : d < 0.5 ? 15 : 225
+      image.data.set([lum, lum, lum, 255], (y * image.width + x) * 4)
+    }
+  }
+  return image
+}
+
+function assertPrintOrder(card, angle) {
+  const {
+    corners: [a, b],
+  } = card
+  const rad = (angle * Math.PI) / 180
+  const dx = (b.x - a.x) * 280,
+    dy = (b.y - a.y) * 390
+  assert.ok((dx * Math.cos(rad) + dy * Math.sin(rad)) / Math.hypot(dx, dy) > 0.996, 'angle ' + angle)
+}
+
+test('the printed top survives all four orientations and a hidden QR across quadrant boundaries', () => {
+  let anchor = null
+  const scan = createScanner()
+  for (let deg = -180; deg <= 180; deg += 15) {
+    const image = turnedCard(deg)
+    const hit = scan({ image })
+    assert.equal(hit?.oriented, true, 'print ' + deg)
+    assertPrintOrder(hit, deg)
+    anchor = scan({ image: anchor ? turnedCard(deg, true) : image, anchor })
+    assertPrintOrder(anchor, deg)
+  }
+})
+
+test('cropped corners map to the full viewport and a decoded QR keeps its canonical orientation', () => {
+  for (const angle of [0, 90, 180, 270]) {
+    const image = frame({ type: 'qr', matrix: code, size: 100, angle: (angle * Math.PI) / 180 })
+    const detail = { image, x: 0.21, y: 0.13, w: 0.5, h: 0.4 }
+    const recovered = detectDetail(detail)
+    assert.equal(recovered.kind, 'qr')
+    const full = createDetector()(image)
+    assertPrintOrder(full, angle)
+    full.corners.forEach((p, i) => {
+      assert.ok(Math.abs(recovered.corners[i].x - (detail.x + p.x * detail.w)) < 1e-6)
+      assert.ok(Math.abs(recovered.corners[i].y - (detail.y + p.y * detail.h)) < 1e-6)
+    })
+  }
+})
+
+test('an upside-down card waits for its top, even when approaching from an unreadable distance', () => {
+  const lock = new CardLock(),
+    scan = createScanner()
+  function observe(image, time) {
+    const next = scan({ image, anchor: lock.anchor })
+    assert.ok(next?.printed)
+    return lock.sample(next, time)
+  }
+  const blurry = turnedCard(180, true)
+  const close = turnedCard(180)
+  assert.equal(observe(blurry, 0), null)
+  assert.equal(observe(blurry, 60), null)
+  assert.equal(observe(close, 120), null)
+  assertPrintOrder(observe(close, 180), 180)
+  // A single inconsistent read cannot spin the character.
+  assertPrintOrder(observe(turnedCard(0), 240), 180)
+  assertPrintOrder(observe(close, 300), 180)
+  assertPrintOrder(observe(blurry, 360), 180)
+})
+
+test('the QR can bridge a broken outline but never starts the pose from extrapolation alone', () => {
+  const lock = new CardLock(),
+    scan = createScanner()
+  const image = printedCard(cardCode, true)
+  const detail = { image, x: 0, y: 0, w: 1, h: 1 }
+  for (const now of [0, 60, 120]) {
+    const hit = scan({ image, anchor: lock.anchor, detail })
+    assert.equal(hit.fromCode, true)
+    assert.equal(lock.sample(hit, now), null)
+  }
+  const clear = printedCard(cardCode, false)
+  for (const now of [180, 240]) {
+    const hit = scan({ image: clear, anchor: lock.anchor })
+    lock.sample(hit, now)
+  }
+  assert.ok(lock.last)
+  const restored = scan({ image, anchor: lock.anchor, detail })
+  assert.equal(lock.sample(restored, 300).fromCode, true)
+})

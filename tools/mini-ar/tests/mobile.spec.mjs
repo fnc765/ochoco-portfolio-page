@@ -1,0 +1,286 @@
+import { test, expect } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { local, url } from './browser.mjs'
+import { feed } from './fixture.mjs'
+
+const samples = [
+  ['MINI_AR_TEST_HAND', 'poke'],
+  ['MINI_AR_TEST_PALM', 'wave'],
+  ['MINI_AR_TEST_PEACE', 'peace'],
+  ['MINI_AR_TEST_THUMB', 'jump'],
+]
+
+test('preview, all clothes, gestures, mobile layouts and camera denial', async ({ page }) => {
+  const errors = []
+  const requests = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  page.on('request', (r) => requests.push(r.url()))
+  await page.addInitScript(() => {
+    const getUserMedia = () => Promise.reject(new DOMException('no', 'NotAllowedError'))
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia } })
+  })
+  await local(page)
+  for (const [width, height] of [
+    [320, 568],
+    [390, 844],
+    [768, 360],
+    [1240, 740],
+  ]) {
+    await page.setViewportSize({ width, height })
+    expect(
+      await page.evaluate(() =>
+        [...document.querySelectorAll('header button,.preview-controls button')].every((b) => {
+          const r = b.getBoundingClientRect()
+          return r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
+        }),
+      ),
+    ).toBe(true)
+  }
+  await page.setViewportSize({ width: 390, height: 800 })
+  const buttons = page.locator('#outfits button')
+  await expect(buttons).toHaveCount(9)
+  for (const i of [1, 2, 3, 4, 5, 6, 7, 8, 0]) {
+    await page.locator('#dress').click()
+    await buttons.nth(i).click()
+    await expect(buttons.nth(i)).toHaveAttribute('aria-pressed', 'true')
+  }
+  for (const name of ['poke', 'jump', 'pet', 'wave']) {
+    await page.locator('[data-action="' + name + '"]').click()
+    await expect(page.locator('body')).toHaveAttribute('data-action', name)
+  }
+  await page.locator('#guide').click()
+  await expect(page.locator('#help-sheet')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#help-sheet')).toBeHidden()
+  await page.locator('#dress').click()
+  await page.touchscreen.tap(5, 5)
+  await expect(page.locator('#closet')).toBeHidden()
+  expect(requests.some((r) => /\.task|wasm|worker/.test(r))).toBe(false)
+  await page.locator('#start').click()
+  await expect(page.locator('#notice')).toHaveText(/許可/)
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'preview')
+  expect(requests.every((r) => r.startsWith(url) || r.startsWith('blob:'))).toBe(true)
+  expect(errors).toEqual([])
+})
+
+test('real video, frame detection, loss, free placement, capture and stream cleanup', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await feed(page)
+  await local(page)
+  await page.locator('#start').click()
+  const body = page.locator('body')
+  await expect(body).toHaveAttribute('data-tracked', 'frame')
+  await page.locator('#hand').click()
+  await expect(page.locator('#hand')).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.locator('#snap')).toBeEnabled()
+  await page.evaluate(() => (window.scene.card = false))
+  await expect(body).toHaveAttribute('data-tracked', 'false')
+  await expect(page.locator('#snap')).toBeDisabled()
+  await page.evaluate(() => (window.scene.card = true))
+  await expect(body).toHaveAttribute('data-tracked', 'frame')
+  await page.locator('#mode').click()
+  await expect(body).toHaveAttribute('data-mode', 'free')
+  await page.locator('#snap').click()
+  const shot = page.locator('#shot')
+  await expect(shot).toBeVisible()
+  await shot.evaluate((img) => img.decode())
+  const photo = await shot.evaluate((img) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = img.naturalWidth
+    canvas.height = img.naturalHeight
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(img, 0, 0)
+    const pixels = ctx.getImageData(0, 0, img.naturalWidth, img.naturalHeight).data
+    let red = 0,
+      background = 0
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] > 145 && pixels[i + 1] < 83 && pixels[i + 2] < 115) red++
+      if (Math.abs(pixels[i] - 180) < 7 && Math.abs(pixels[i + 1] - 154) < 7) background++
+    }
+    return { width: img.naturalWidth, height: img.naturalHeight, red, background }
+  })
+  expect(photo.width).toBe(390)
+  expect(photo.height).toBe(800)
+  expect(photo.red).toBeGreaterThan(150)
+  expect(photo.background).toBeGreaterThan(50000)
+  await page.locator('#photo .close').click()
+  await page.locator('#exit').click()
+  await expect(body).toHaveAttribute('data-mode', 'preview')
+  expect(await page.evaluate(() => window.stream.getTracks()[0].readyState)).toBe('ended')
+  expect(errors).toEqual([])
+})
+
+for (const [variable, action] of samples) {
+  test('hand inference on a MediaStream with a tracked marker: ' + action, async ({ page }) => {
+    test.skip(!process.env[variable], 'Pass a local MediaPipe fixture via ' + variable)
+    const data = await readFile(process.env[variable])
+    await feed(page, 'data:image/jpeg;base64,' + data.toString('base64'), action === 'poke')
+    await local(page)
+    await page.locator('#start').click()
+    await expect(page.locator('body')).toHaveAttribute('data-tracked', 'frame')
+    await expect(page.locator('#hand')).toHaveAttribute('aria-busy', 'false', { timeout: 50000 })
+    await page.evaluate(() => (window.scene.hand = true))
+    await expect(page.locator('body')).toHaveAttribute('data-action', action)
+    if (action === 'wave') {
+      // Real palm landmarks should drive the visit, including the return.
+      await expect(page.locator('body')).toHaveAttribute('data-visiting', 'true')
+      await expect(page.locator('body')).toHaveAttribute('data-action', 'hug')
+      await page.evaluate(() => (window.scene.hand = false))
+      await expect(page.locator('body')).toHaveAttribute('data-visiting', 'false')
+    }
+    await expect(page.locator('body')).toHaveAttribute('data-tracked', 'frame')
+    await expect(page.locator('#hand')).toHaveAttribute('aria-pressed', 'true')
+    await page.locator('#exit').click()
+  })
+}
+test('cancel while awaiting permission immediately closes a late stream', async ({ page }) => {
+  await page.addInitScript(() => {
+    const getUserMedia = () =>
+      new Promise((resolve) => {
+        window.grant = () => {
+          window.stream = document.createElement('canvas').captureStream()
+          resolve(window.stream)
+        }
+      })
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia } })
+  })
+  await local(page)
+  await page.locator('#start').click()
+  await page.locator('#exit').click()
+  await page.evaluate(() => window.grant())
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'preview')
+  expect(await page.evaluate(() => window.stream.getTracks()[0].readyState)).toBe('ended')
+})
+
+for (const [card, kind] of [
+  ['qr', 'qr'],
+  ['small', 'frame'],
+]) {
+  test('a small printed ' + kind + ' stays locked using the native-resolution crop', async ({ page }) => {
+    await feed(page)
+    await local(page)
+    await page.evaluate((card) => Object.assign(window.scene, { card, x: 240, y: 410 }), card)
+    await page.locator('#start').click()
+    const body = page.locator('body')
+    await expect(body).toHaveAttribute('data-tracked', kind)
+    await page.locator('#hand').click()
+    await page.evaluate(() => Object.assign(window.scene, { x: 267, y: 440 }))
+    await page.locator('#snap').click()
+    await expect(page.locator('#shot')).toBeVisible()
+    await page.locator('#photo .close').click()
+    await expect(body).toHaveAttribute('data-tracked', kind)
+    await page.locator('#exit').click()
+  })
+}
+
+test('page-side inference works without worker WebGL and shuts down when hidden', async ({ page }) => {
+  const fixture = process.env.MINI_AR_TEST_HAND
+  test.skip(!fixture, 'Set MINI_AR_TEST_HAND to the pointing-up fixture')
+  await feed(page, 'data:image/jpeg;base64,' + (await readFile(fixture)).toString('base64'), true)
+  await local(page)
+  // Only simulate the browser capability check. Run the full hand model.
+  await page.route('**/dist/hand.worker.js', (r) =>
+    r.fulfill({ contentType: 'text/javascript', body: 'self.postMessage({usePage:true})' }),
+  )
+  await page.locator('#start').click()
+  await expect(page.locator('body')).toHaveAttribute('data-tracked', 'frame')
+  await expect(page.locator('#hand')).toHaveAttribute('aria-busy', 'false', { timeout: 60000 })
+  await page.evaluate(() => (window.scene.hand = true))
+  await expect(page.locator('body')).toHaveAttribute('data-action', 'poke')
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'preview')
+  expect(await page.evaluate(() => window.stream.getTracks()[0].readyState)).toBe('ended')
+})
+
+// Keep the outer contour fixed and rotate only the printed QR by 180°.
+// The chest ribbon must disappear from the actual WebGL photo.
+test('the printed bottom edge faces the camera, turning the card reveals the back', async ({ page }) => {
+  await feed(page)
+  await local(page)
+  await page.evaluate(() => (window.scene.card = 'front'))
+  await page.locator('#start').click()
+  const body = page.locator('body')
+  await expect(body).toHaveAttribute('data-tracked', 'frame')
+  await page.locator('#hand').click()
+  async function ribbonPixels() {
+    // Allow the stream, detector and animation to settle on slower renderers.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          let frames = 0
+          const start = performance.now()
+          function next(now) {
+            if (++frames > 20 && now - start > 1200) resolve()
+            else requestAnimationFrame(next)
+          }
+          requestAnimationFrame(next)
+        }),
+    )
+    await expect(body).toHaveAttribute('data-tracked', 'frame')
+    await page.locator('#snap').click()
+    const shot = page.locator('#shot')
+    await expect(shot).toBeVisible()
+    const count = await shot.evaluate(async (img) => {
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      const ctx = canvas.getContext('2d')
+      // Keep the red hair ties, visible from both sides, out of this region.
+      ctx.drawImage(img, 156, 340, 78, 52, 0, 0, 78, 52)
+      const { data } = ctx.getImageData(0, 0, 78, 52)
+      let red = 0
+      for (let i = 0; i < data.length; i += 4)
+        if (data[i] > 125 && data[i + 1] < 82 && data[i + 2] < 115) red++
+      return red
+    })
+    await page.locator('#photo .close').click()
+    return count
+  }
+  expect(await ribbonPixels()).toBeGreaterThan(100)
+  await page.evaluate(() => (window.scene.card = 'back'))
+  expect(await ribbonPixels()).toBeLessThan(20)
+  await page.locator('#exit').click()
+})
+
+test('motion picker, dance sequence and visits work with and without a marker', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await feed(page)
+  await local(page)
+  const body = page.locator('body')
+  const dance = page.locator('#dance')
+  await page.locator('#show-moves').click()
+  const list = page.locator('#move-list')
+  await expect(list.locator('button')).toHaveCount(24)
+  await list.locator('[data-move="blush"]').click()
+  await expect(body).toHaveAttribute('data-action', 'blush')
+  await dance.click()
+  await expect(dance).toHaveAttribute('aria-pressed', 'true')
+  await expect(body).toHaveAttribute('data-action', 'step')
+  await expect(body).toHaveAttribute('data-action', 'kitty')
+  await expect(body).toHaveAttribute('data-action', 'twirl')
+  await dance.click()
+  await expect(dance).toHaveAttribute('aria-pressed', 'false')
+  await page.locator('button[data-action=come]').click()
+  await expect(body).toHaveAttribute('data-visiting', 'true')
+  await expect(body).toHaveAttribute('data-visiting', 'false')
+  await page.locator('#start').click()
+  await expect(body).toHaveAttribute('data-tracked', 'frame')
+  await page.locator('#hand').click()
+  await dance.click()
+  await expect(body).toHaveAttribute('data-action', 'step')
+  await page.locator('#show-moves').click()
+  await list.locator('[data-move="sneeze"]').click()
+  await expect(body).toHaveAttribute('data-action', 'sneeze')
+  await expect(dance).toHaveAttribute('aria-pressed', 'false')
+  await page.locator('#mode').click()
+  await page.locator('button[data-action=come]').click()
+  await expect(body).toHaveAttribute('data-visiting', 'true')
+  await page.locator('#exit').click()
+  await expect(body).toHaveAttribute('data-visiting', 'false')
+  await expect(body).toHaveAttribute('data-mode', 'preview')
+  expect(errors).toEqual([])
+})

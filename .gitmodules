@@ -1,0 +1,3 @@
+[submodule "assets/ochoco-mini"]
+	path = assets/ochoco-mini
+	url = https://github.com/fnc765/ochoco-mini.git

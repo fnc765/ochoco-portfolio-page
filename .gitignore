@@ -8,3 +8,13 @@ __pycache__/
 archive/
 localonly/
 particleAnimation/print-photo/version.json
+
+!tools/mini-ar/package-lock.json
+/particleAnimation/mini-ar/dist/
+/tools/mini-ar/test-results/
+/tools/mini-ar/playwright-report/
+
+# Private submodule assets staged for local use and Pages deployment.
+/particleAnimation/mini-ar/models/
+/particleAnimation/mini-ar/looks/
+/particleAnimation/mini-ar/moves/
