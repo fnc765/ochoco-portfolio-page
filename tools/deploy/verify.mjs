@@ -12,6 +12,9 @@ export async function verify(env, request = fetch, wait = delay) {
       const version = await response.json()
       return version.revision === revision && version.release === release
     }],
+    // The read-only daily check rejects missing credentials with 401. When
+    // its server secret is missing it reports 503 instead. Never send a key.
+    ['/api/check-today', async response => response.status === 401],
     ['/api/tweets', async response => {
       const rows = await response.json()
       return Array.isArray(rows) && rows.length > 0 && typeof rows[0]?.tweet_id === 'string'
@@ -26,11 +29,11 @@ export async function verify(env, request = fetch, wait = delay) {
         const response = await request(new URL(path, url), {
           redirect: 'error', signal: AbortSignal.timeout(15000), cache: 'no-store',
         })
-        if (response.status === 200 && await matches(response)) break
+        if ((response.status === 200 || path === '/api/check-today') && await matches(response)) break
       } catch {
         // No response bodies, tweet contents or request details in public CI logs.
       }
-      if (attempt === 4) throw Error('Deployment check failed for ' + path)
+      if (attempt === (path === '/print-photo/version.json' ? 10 : 4)) throw Error('Deployment check failed for ' + path)
       await wait(5000)
     }
   }

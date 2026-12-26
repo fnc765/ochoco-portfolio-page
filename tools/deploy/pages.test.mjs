@@ -6,6 +6,7 @@ import { verify } from './verify.mjs'
 const database = { name: 'ohatui-tweets', uuid: '12345678-1234-1234-1234-123456789abc' }
 const env = { CF_ACCOUNT_ID: 'a'.repeat(32), CF_API_TOKEN: 'fixture-only' }
 const production = {
+  compatibility_date: '2024-09-23T00:00:00Z', compatibility_flags: [], placement: { mode: 'off' },
   d1_databases: { DB: { id: database.uuid } },
   r2_buckets: { IMAGES: { name: 'ohatui-images' } },
   env_vars: { COLLECT_SECRET: { type: 'secret_text' } },
@@ -46,6 +47,7 @@ test('missing, mismatched or extra bindings stop deployment', async () => {
     { d1_databases: {} }, { r2_buckets: { IMAGES: { name: 'other' } } },
     { d1_databases: { DB: { id: 'unvalidated' } } }, { env_vars: {} },
     { env_vars: { COLLECT_SECRET: { type: 'plain_text' } } }, { kv_namespaces: { OTHER: {} } },
+    { compatibility_flags: ['url_standard'] }, { new_resource: { BINDING: {} } },
     { d1_databases: { ...production.d1_databases, OTHER: {} } },
   ]) {
     const result = { ...project, deployment_configs: { production: { ...production, ...bad } } }
@@ -67,6 +69,7 @@ function fixture(url, options) {
   assert.equal(options.redirect, 'error')
   switch (url.pathname) {
     case '/print-photo/version.json': return Response.json({ revision: release.GITHUB_SHA, release: '13-2' })
+    case '/api/check-today': return new Response('', { status: 401 })
     case '/api/tweets': return Response.json([{ tweet_id: '1' }])
     case '/mini-ar/': return new Response('<script defer src="./dist/app.js"></script>')
     case '/mini-ar/dist/app.js': return new Response('', { headers: { 'Content-Type': 'text/javascript' } })
@@ -78,7 +81,7 @@ function fixture(url, options) {
 test('checks only the reported release without credentials and retries propagation', async () => {
   let calls = 0
   await verify(release, (...args) => ++calls === 1 ? new Response('', { status: 503 }) : fixture(...args), () => {})
-  assert.equal(calls, 6)
+  assert.equal(calls, 7)
 })
 
 test('never falls back to latest, an alias or a different origin', async () => {
@@ -93,6 +96,8 @@ test('rejects stale revisions, empty DBs and a 200 HTML fallback in place of AR 
   for (const [path, reply] of [
     ['/print-photo/version.json', () => Response.json({ revision: release.GITHUB_SHA, release: '13-1' })],
     ['/print-photo/version.json', () => Response.json({ revision: 'other', release: '13-2' })],
+    ['/api/check-today', () => new Response('', { status: 503 })],
+    ['/api/check-today', () => Response.json({})],
     ['/api/tweets', () => Response.json([])],
     ['/mini-ar/models/sailor.glb', () => new Response('<html>fallback</html>')],
   ]) {

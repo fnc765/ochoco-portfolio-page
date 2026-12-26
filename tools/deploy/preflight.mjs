@@ -29,17 +29,22 @@ export async function preflight({ CF_ACCOUNT_ID: account, CF_API_TOKEN: token, C
   }
   const { production, preview } = project.deployment_configs ?? {}
   const id = production?.d1_databases?.DB?.id
-  if (!uuid.test(id) || production.r2_buckets?.IMAGES?.name !== 'ohatui-images') {
+  if (typeof id !== 'string' || !uuid.test(id) || production.r2_buckets?.IMAGES?.name !== 'ohatui-images' ||
+      production.r2_buckets.IMAGES.jurisdiction) {
     throw Error('Expected production DB and IMAGES bindings')
   }
   if (production.env_vars?.COLLECT_SECRET?.type !== 'secret_text') {
     throw Error('Register COLLECT_SECRET as a production secret before deploying')
   }
-  if (Object.keys(production.d1_databases).length !== 1 || Object.keys(production.r2_buckets).length !== 1 ||
-      Object.values(production.env_vars).some(v => v?.type !== 'secret_text') ||
-      ['kv_namespaces', 'durable_object_namespaces', 'services', 'queue_producers', 'hyperdrive_bindings']
-        .some(key => Object.keys(production[key] ?? {}).length)) {
-    throw Error('Additional production bindings require a template review')
+  // Wrangler owns the deployed configuration. Stop on any populated binding group
+  // not represented in the template, including types introduced after this script.
+  const known = new Set(['d1_databases', 'r2_buckets', 'env_vars'])
+  const extra = Object.entries(production).some(([key, value]) =>
+    !known.has(key) && value && typeof value === 'object' && Object.keys(value).length &&
+    !(key === 'placement' && value.mode === 'off' && Object.keys(value).length === 1))
+  if (extra || Object.keys(production.d1_databases).length !== 1 || Object.keys(production.r2_buckets).length !== 1 ||
+      Object.values(production.env_vars).some(v => v?.type !== 'secret_text')) {
+    throw Error('Additional production settings require a template review')
   }
   // A reviewed pin lets a Pages-only token skip the D1 metadata lookup.
   if (pinned) {
@@ -53,11 +58,20 @@ export async function preflight({ CF_ACCOUNT_ID: account, CF_API_TOKEN: token, C
     Boolean(preview?.env_vars?.COLLECT_SECRET)
 
   const template = await readFile(new URL('wrangler.toml.template', import.meta.url), 'utf8')
+  if (production.always_use_latest_compatibility_date ||
+      (production.compatibility_date && !template.includes('compatibility_date = "' + production.compatibility_date.slice(0, 10) + '"'))) {
+    throw Error('Review the Pages compatibility date before deploying')
+  }
   return { config: template.replace('__DATABASE_ID__', id), reviewPreview }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { config, reviewPreview } = await preflight(process.env)
-  if (reviewPreview) console.warn('::warning::Review existing preview connections and secret names separately.')
-  await writeFile('pages-stage/wrangler.toml', config, { flag: 'wx' })
+  const file = 'pages-stage/wrangler.toml'
+  if (process.argv[2] === '--check') {
+    if (config !== await readFile(file, 'utf8')) throw Error('Production configuration changed during deployment')
+  } else {
+    if (reviewPreview) console.warn('::warning::Review existing preview connections and secret names separately.')
+    await writeFile(file, config, { flag: 'wx' })
+  }
 }
