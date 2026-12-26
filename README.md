@@ -67,15 +67,14 @@ ochoco-portfolio-page/
 
 ## デプロイフロー
 
-本プロジェクトは **Cloudflare Pages**（プロジェクト名: `ochoco-portfolio`）に自動デプロイされます。
+[配信ワークフロー](.github/workflows/deploy-cloudflare-pages.yml) は `main` の配信対象が変わったとき、または `main` で手動実行したときだけ Cloudflare Pages の本番を更新します。初回は[切り替えと復旧の手順](tools/deploy/README.md)を先に確認してください。
 
-`.github/workflows/deploy-cloudflare-pages.yml` の流れ：
+1. DB の移行・復元を架空データで検査し、ミニARの固定版をテストしてビルドします。
+2. [配信ファイル一覧](tools/deploy/stage.mjs) にあるファイルを `pages-stage/public/` に集め、Functions と設定はその外に置きます。
+3. 本番の接続先と認証設定を読み取って照合します。不一致なら配信を止めます。DB・バケットの作成、SQL 適用、秘密値の再登録は行いません。
+4. 配信後に接続を再確認し、今回の配信専用 URL で版、API、AR を検査します。
 
-1. `ohatsui/functions/` を `particleAnimation/functions/` にコピー
-2. D1データベース + R2バケットの自動作成・バインディング設定
-3. `particleAnimation/` ディレクトリを Cloudflare Pages にデプロイ
-
-**トリガー**: `main` ブランチへの push、または手動実行 (`workflow_dispatch`)
+プルリクエストと各ブランチの push では、[秘密値を使わない検査](.github/workflows/portfolio-checks.yml) も実行します。非公開素材の取得確認は[別のワークフロー](.github/workflows/check-mini-ar-access.yml)です。
 
 ---
 
@@ -106,7 +105,7 @@ ochoco-portfolio-page/
 
 - **スケジュール**: JST 6:10〜23:10 の毎時10分
 - **実行内容**: `ohatsui/collector/prune_posted_candidates.py` が直近 30 件の投稿画像と候補のサムネイルを照合し、同じ画像の候補を `DELETE /api/candidates/:id` で外す
-- **手動実行**: `workflow_dispatch` で可能（`dry_run` にチェックを入れると、削除せず判定結果だけ表示）
+- **手動実行**: `workflow_dispatch` で可能（`main` の `dry_run` にチェックを入れると、削除せず対象件数だけ表示）
 - **歯止め**: 1 回の実行で 30 枚を超える候補が投稿済みと判定されたら、何も削除せずに失敗する
 
 ---
@@ -135,4 +134,4 @@ ochoco-portfolio-page/
 ## 備考
 
 - ローカル開発時は `ohatsui/` ディレクトリで `wrangler pages dev . --d1=DB --r2=IMAGES` を実行してください。
-- D1 / R2 の本番バインディングは GitHub Actions 経由で Cloudflare API に自動設定されます。
+- 本番の D1 / R2 接続は [Wrangler の本番用設定](tools/deploy/wrangler.toml.template) で管理します。
