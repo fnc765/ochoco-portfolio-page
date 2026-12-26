@@ -18,8 +18,7 @@ PC なしでも同じ掃除ができるようにする。
   COLLECT_SECRET=xxx python prune_posted_candidates.py --dry-run     # 判定結果の表示だけ
   COLLECT_SECRET=xxx python prune_posted_candidates.py               # 実際に外す
 
-注意: GitHub Actions のログは公開されるため、候補のファイル名やワールド名は出力しない
-      （候補の ID と、一致した投稿の ID・日付だけを出す）。
+GitHub Actions では --summary-only を付けて、候補と投稿の対応を公開ログに残さない。
 """
 
 import argparse
@@ -64,7 +63,7 @@ class SiteClient:
                 resp = self.session.get(
                     f"{self.site_url}{path}",
                     headers=self.auth if auth else None,
-                    timeout=30,
+                    allow_redirects=False, timeout=30,
                 )
             except requests.RequestException as e:
                 last_error = f"{type(e).__name__}: {e}"
@@ -74,7 +73,7 @@ class SiteClient:
                 continue
             if resp.status_code == 404 and allow_404:
                 return None
-            if not resp.ok:
+            if not 200 <= resp.status_code < 300:
                 raise RuntimeError(f"GET {path} が失敗しました (HTTP {resp.status_code})")
             return resp
         raise RuntimeError(f"GET {path} が失敗しました ({last_error})")
@@ -110,9 +109,9 @@ class SiteClient:
         resp = self.session.delete(
             f"{self.site_url}/api/candidates/{candidate_id}",
             headers=self.auth,
-            timeout=30,
+            allow_redirects=False, timeout=30,
         )
-        if not resp.ok:
+        if not 200 <= resp.status_code < 300:
             raise RuntimeError(f"HTTP {resp.status_code}")
 
 
@@ -315,6 +314,7 @@ def main() -> int:
     parser.add_argument("--phash-max", type=int, default=10, help="pHash 一致判定しきい値 (既定: 10)")
     parser.add_argument("--dhash-max", type=int, default=10, help="dHash 一致判定しきい値 (既定: 10)")
     parser.add_argument("--dry-run", action="store_true", help="判定結果の表示だけ行い、削除しない")
+    parser.add_argument("--summary-only", action="store_true", help="公開ログに件数と成否だけを表示する")
     args = parser.parse_args()
 
     secret = os.environ.get("COLLECT_SECRET", "").strip()
@@ -336,9 +336,10 @@ def main() -> int:
             recent_tweets=args.recent_tweets,
             phash_max=args.phash_max,
             dhash_max=args.dhash_max,
+            log=(lambda _: None) if args.summary_only else print,
         )
-    except RuntimeError as e:
-        print(f"エラー: {e}")
+    except (RuntimeError, requests.RequestException, ValueError) as e:
+        print("候補の照合に失敗しました" if args.summary_only else f"エラー: {e}")
         return 1
     finally:
         # 途中で失敗しても、計算できたぶんのハッシュは次回に引き継ぐ
@@ -349,6 +350,11 @@ def main() -> int:
         if github_output:
             with open(github_output, "a", encoding="utf-8") as f:
                 f.write(f"cache_changed={'true' if cache_changed else 'false'}\n")
+
+    if args.summary_only:
+        print(f"投稿済み {len(result['posted'])} 枚、削除 {len(result['deleted'])} 枚、失敗 {len(result['failed'])} 枚")
+        if result["aborted"]:
+            print("削除上限を超えたため中止しました")
 
     return 1 if (result["aborted"] or result["failed"]) else 0
 

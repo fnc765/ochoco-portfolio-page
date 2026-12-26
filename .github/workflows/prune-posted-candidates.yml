@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: '削除せず、投稿済みと判定した候補を表示するだけにする'
+        description: '削除せず、投稿済みと判定した候補の件数を表示するだけにする'
         type: boolean
         default: false
 
@@ -26,11 +26,14 @@ concurrency:
 
 jobs:
   prune:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -54,7 +57,7 @@ jobs:
           COLLECT_SECRET: ${{ secrets.COLLECT_SECRET }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          ARGS=(--cache-file .cache/posted-hashes.json)
+          ARGS=(--summary-only --cache-file .cache/posted-hashes.json)
           if [ "$DRY_RUN" = "true" ]; then
             ARGS+=(--dry-run)
           fi

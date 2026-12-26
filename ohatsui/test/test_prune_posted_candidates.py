@@ -8,6 +8,8 @@ prune_posted_candidates.py のユニットテスト
   python3 -m unittest ohatsui/test/test_prune_posted_candidates.py
 """
 
+from contextlib import redirect_stdout
+from unittest.mock import Mock, patch
 import io
 import json
 import sys
@@ -99,6 +101,30 @@ def make_site() -> FakeSite:
     site.add_candidate(5, seed=5)  # 未投稿
     site.add_candidate(6, seed=6)  # 未投稿
     return site
+
+
+class TestPublicJob(unittest.TestCase):
+    def test_summary_hides_ids_and_keeps_dry_run(self):
+        site = make_site()
+        output = io.StringIO()
+        with patch.object(pp, 'SiteClient', return_value=site), \
+             patch.dict(pp.os.environ, {'COLLECT_SECRET': 'fixture'}, clear=True), \
+             patch.object(sys, 'argv', ['prune', '--summary-only', '--dry-run']), redirect_stdout(output):
+            self.assertEqual(pp.main(), 0)
+        self.assertEqual(site.delete_calls, [])
+        self.assertEqual(output.getvalue().strip(), '投稿済み 2 枚、削除 0 枚、失敗 0 枚')
+
+    def test_redirects_are_not_successful_reads_or_deletions(self):
+        site = pp.SiteClient('https://example.invalid', 'fixture')
+        site.session = Mock()
+        site.session.get.return_value.status_code = 302
+        site.session.delete.return_value.status_code = 307
+        with self.assertRaises(RuntimeError):
+            site.get_manifest()
+        with self.assertRaises(RuntimeError):
+            site.delete_candidate(candidate_id(1))
+        self.assertFalse(site.session.get.call_args.kwargs['allow_redirects'])
+        self.assertFalse(site.session.delete.call_args.kwargs['allow_redirects'])
 
 
 class TestPrunePostedCandidates(unittest.TestCase):
