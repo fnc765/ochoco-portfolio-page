@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
-import { backdrop, local, url } from './browser.mjs'
+import { local, url } from './browser.mjs'
 import { feed } from './fixture.mjs'
 import { outfits } from '../src/outfits.js'
 
@@ -22,8 +22,8 @@ test('preview, all clothes, gestures, mobile layouts and camera denial', async (
   })
   await local(page)
   await expect(page.getByRole('link', { name: 'ポートフォリオに戻る' })).toHaveAttribute('href', '../')
-  await expect(page.getByRole('heading', { name: 'ミニシフォン AR' })).toBeVisible()
-  expect(requests).toContain(backdrop)
+  await expect(page.getByRole('main', { name: 'ミニシフォン AR' })).toBeVisible()
+  await expect(page.locator('header')).not.toContainText('ミニシフォン AR')
   const fontCount = await page.evaluate(async () =>
     (await document.fonts.load('700 24px "M PLUS Rounded 1c"', 'シフォン')).length,
   )
@@ -38,7 +38,7 @@ test('preview, all clothes, gestures, mobile layouts and camera denial', async (
     await page.setViewportSize({ width, height })
     expect(
       await page.evaluate(() =>
-        [...document.querySelectorAll('header a, header h1, header button, .preview-controls button')].every((b) => {
+        [...document.querySelectorAll('header a, header button, .preview-controls button')].every((b) => {
           const r = b.getBoundingClientRect()
           return r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
         }),
@@ -104,7 +104,7 @@ test('preview, all clothes, gestures, mobile layouts and camera denial', async (
   await page.locator('#start').click()
   await expect(page.locator('#notice')).toHaveText(/許可/)
   await expect(page.locator('body')).toHaveAttribute('data-mode', 'preview')
-  expect(requests.every((r) => r.startsWith(url) || r === backdrop || r.startsWith('blob:'))).toBe(true)
+  expect(requests.every((r) => r.startsWith(url) || r.startsWith('blob:'))).toBe(true)
   expect(errors).toEqual([])
 })
 
