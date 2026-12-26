@@ -11,6 +11,13 @@ async function fixture(t) {
   return { source: join(dir, 'private'), output: join(dir, 'site') }
 }
 
+test('the release includes exactly the reviewed seven outfits and 24 move previews', () => {
+  const approved = ['sailor', 'beret', 'maid', 'butterfly', 'emerald', 'snow', 'ghost']
+  assert.deepEqual(files.models, approved.map((id) => id + '.glb'))
+  assert.deepEqual(files.looks, approved.map((id) => id + '.png'))
+  assert.equal(files.moves.length, 24)
+})
+
 test('a clean deployment stages only the named browser assets, with no private files', async (t) => {
   const { source, output } = await fixture(t)
   await cp(sourceRoot, source, { recursive: true })
@@ -55,4 +62,15 @@ test('reject linked private files and stale or linked destination folders', asyn
   await rm(models, { recursive: true })
   await symlink(join(source, 'models'), models, 'dir')
   await assert.rejects(stageAssets(sourceRoot, output), /Unsafe output/)
+})
+
+test('a previous release cannot leave excluded models or previews in the output', async (t) => {
+  const { output } = await fixture(t)
+  await stageAssets(sourceRoot, output)
+  for (const name of ['models/school.glb', 'looks/school.png', 'models/witch.glb', 'looks/witch.png']) {
+    const file = join(output, name)
+    await writeFile(file, 'previous release')
+    await assert.rejects(stageAssets(sourceRoot, output), /Unexpected file/)
+    await rm(file)
+  }
 })

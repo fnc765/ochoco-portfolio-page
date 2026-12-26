@@ -127,7 +127,8 @@ ochoco-portfolio-page/
 
 ## ライセンス
 
-このプロジェクトは [MIT License](./particleAnimation/LICENSE) のもとで公開されています。
+このプロジェクトのコードには [MIT License](./particleAnimation/LICENSE) を適用しています。
+[ミニシフォン AR](./tools/mini-ar/README.md) で配信する3Dモデル、テクスチャ、衣装・しぐさの見本画像は対象外です。原作と参考衣装は、AR画面の「お着替え」または「遊び方」から「クレジット」で確認できます。
 
 ---
 

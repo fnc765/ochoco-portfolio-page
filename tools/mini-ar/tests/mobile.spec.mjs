@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { local, url } from './browser.mjs'
 import { feed } from './fixture.mjs'
+import { outfits } from '../src/outfits.js'
 
 const samples = [
   ['MINI_AR_TEST_HAND', 'poke'],
@@ -35,24 +36,60 @@ test('preview, all clothes, gestures, mobile layouts and camera denial', async (
         }),
       ),
     ).toBe(true)
+    await page.locator('#dress').click()
+    const closet = page.locator('#closet')
+    await expect(closet).toBeVisible()
+    await expect
+      .poll(() => closet.locator('img').evaluateAll((images) => images.filter((img) => img.naturalWidth).length))
+      .toBe(outfits.length)
+    expect(await closet.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true)
+    await closet.locator('.close').click()
   }
   await page.setViewportSize({ width: 390, height: 800 })
   const buttons = page.locator('#outfits button')
-  await expect(buttons).toHaveCount(9)
-  for (const i of [1, 2, 3, 4, 5, 6, 7, 8, 0]) {
+  await expect(buttons).toHaveText(outfits.map(({ name }) => name))
+  for (let step = 1; step <= outfits.length; step++) {
+    const i = step % outfits.length
     await page.locator('#dress').click()
     await buttons.nth(i).click()
     await expect(buttons.nth(i)).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('body')).toHaveAttribute('data-outfit', outfits[i].id)
   }
+  const models = requests.filter((r) => r.endsWith('.glb'))
+  expect(new Set(models)).toEqual(new Set(outfits.map(({ id }) => url + 'models/' + id + '.glb')))
+  expect(requests.some((r) => /\/(school|witch)\.(glb|png)/.test(r))).toBe(false)
   for (const name of ['poke', 'jump', 'pet', 'wave']) {
     await page.locator('[data-action="' + name + '"]').click()
     await expect(page.locator('body')).toHaveAttribute('data-action', name)
   }
   await page.locator('#guide').click()
   await expect(page.locator('#help-sheet')).toBeVisible()
+  await page.locator('#help-sheet .credits-link').click()
+  const credits = page.locator('#credits')
+  await expect(credits).toBeVisible()
+  await expect(credits).toContainText('非公式')
+  await expect(credits).toContainText('©あまとうさぎ')
+  await expect(credits).toContainText('MITライセンスの対象外')
+  const items = credits.locator('li')
+  await expect(items).toHaveCount(outfits.length)
+  for (const [i, { id, product, creator, booth }] of outfits.entries()) {
+    const item = items.nth(i)
+    await expect(item).toContainText(product)
+    await expect(item).toContainText(creator)
+    await expect(item.locator('img')).toHaveAttribute('src', './looks/' + id + '.png')
+    if (booth) await expect(item.locator('a')).toHaveAttribute('href', 'https://booth.pm/ja/items/' + booth)
+    else await expect(item.locator('a')).toHaveCount(0)
+  }
+  await page.keyboard.press('Escape')
+  await expect(credits).toBeHidden()
+  await expect(page.locator('#help-sheet')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.locator('#help-sheet')).toBeHidden()
   await page.locator('#dress').click()
+  await page.locator('#closet .credits-link').click()
+  await expect(credits).toBeVisible()
+  await credits.locator('.close').click()
+  await expect(page.locator('#closet')).toBeVisible()
   await page.touchscreen.tap(5, 5)
   await expect(page.locator('#closet')).toBeHidden()
   expect(requests.some((r) => /\.task|wasm|worker/.test(r))).toBe(false)

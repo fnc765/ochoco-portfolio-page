@@ -158,6 +158,7 @@
     <dialog id="closet" aria-labelledby="closet-title">
       <div class="heading">
         <h2 id="closet-title">お着替え</h2>
+        <button class="credits-link" aria-haspopup="dialog" aria-controls="credits">クレジット</button>
         <button aria-label="閉じる" class="round close">
           <svg><use href="#x" /></svg>
         </button>
@@ -194,7 +195,27 @@
         MB読み込みます。映像と手の動きは端末内で処理します。カメラを閉じると解析も停止します。
       </p>
       <a href="./marker.svg" target="_blank" rel="noopener">お試し用マーカーを開く ↗</a>
-      <a href="./dist/licenses.txt" target="_blank" rel="noopener">ライセンス</a>
+      <button class="credits-link" aria-haspopup="dialog" aria-controls="credits">クレジット</button>
+    </dialog>
+    <dialog id="credits" aria-labelledby="credits-title">
+      <div class="heading">
+        <h2 id="credits-title">クレジット</h2>
+        <button aria-label="閉じる" class="round close">
+          <svg><use href="#x" /></svg>
+        </button>
+      </div>
+      <p>
+        ミニシフォンは、おちょこが制作した非公式のファン作品です。原作や衣装のデザインを参考に、ミニサイズの3Dモデルを作りました。
+      </p>
+      <h3>原作</h3>
+      <a href="https://booth.pm/ja/items/5354471" target="_blank" rel="noopener noreferrer">シフォン</a>
+      ©あまとうさぎ（こまど）
+      <h3>参考にした衣装</h3>
+      <ul id="outfit-credits"></ul>
+      <p>
+        ミニの3Dモデルと見本画像は、サイトのコードに適用されるMITライセンスの対象外です。
+      </p>
+      <a href="./dist/licenses.txt" target="_blank" rel="noopener">使用ライブラリのライセンス ↗</a>
     </dialog>
     <dialog id="photo" aria-labelledby="photo-title">
       <div class="heading">

@@ -6,8 +6,7 @@ import { outfits } from '../src/stage.js'
 import { solveReach } from '../src/reach.js'
 
 test('each outfit is a portable rig with one texture, expressions and no external requests', async () => {
-  assert.equal(outfits.length, 9)
-  for (const [id] of outfits) {
+  for (const { id } of outfits) {
     const root = new URL('../../../particleAnimation/mini-ar/', import.meta.url)
     const data = await readFile(new URL('models/' + id + '.glb', root))
     assert.equal(data.toString('ascii', 0, 4), 'glTF')

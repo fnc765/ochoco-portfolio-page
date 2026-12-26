@@ -385,7 +385,7 @@ function frame(now) {
 }
 
 async function dress(index) {
-  const [id, name] = outfits[index]
+  const { id, name } = outfits[index]
   if (loading || id === stage.id) return
   loading = true
   $('dress').disabled = true
@@ -433,6 +433,9 @@ function wireControls() {
   }
   $('guide').onclick = () => $('help-sheet').showModal()
   $('dress').onclick = () => $('closet').showModal()
+  for (const button of document.querySelectorAll('[aria-controls="credits"]')) {
+    button.onclick = () => $('credits').showModal()
+  }
   for (const dialog of document.querySelectorAll('dialog')) {
     dialog.querySelector('.close').onclick = () => dialog.close()
     dialog.onclick = (e) => {
@@ -442,7 +445,7 @@ function wireControls() {
         dialog.close()
     }
   }
-  outfits.forEach(([id, name], i) => {
+  outfits.forEach(({ id, name, product, creator, booth }, i) => {
     const button = document.createElement('button')
     const img = document.createElement('img')
     img.src = './looks/' + id + '.png'
@@ -454,6 +457,19 @@ function wireControls() {
       dress(i)
     }
     $('outfits').append(button)
+
+    const item = document.createElement('li')
+    const title = document.createElement(booth ? 'a' : 'span')
+    title.textContent = product
+    if (booth) {
+      title.href = 'https://booth.pm/ja/items/' + booth
+      title.target = '_blank'
+      title.rel = 'noopener noreferrer'
+    }
+    const author = document.createElement('small')
+    author.textContent = creator
+    item.append(img.cloneNode(), title, author)
+    $('outfit-credits').append(item)
   })
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && mode !== 'preview') exit()

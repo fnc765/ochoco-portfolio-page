@@ -39,9 +39,9 @@ async function rig(id) {
   return { actor, root, objects }
 }
 
-test('all 24 picker actions produce finite, distinct poses on each of the nine rigs', async () => {
+test('all 24 picker actions produce finite, distinct poses on each published rig', async () => {
   assert.equal(Object.keys(moves).length, 24)
-  for (const [id] of outfits) {
+  for (const { id } of outfits) {
     const { actor, root, objects } = await rig(id)
     const poses = new Set()
     for (const [key, { duration, sample }] of Object.entries(moves)) {

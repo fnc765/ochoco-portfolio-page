@@ -10,8 +10,8 @@ export const sourceRoot = fileURLToPath(new URL('../../assets/ochoco-mini/Web/mi
 const siteRoot = fileURLToPath(new URL('../../particleAnimation/mini-ar', import.meta.url))
 
 export const files = {
-  models: outfits.map(([name]) => name + '.glb'),
-  looks: outfits.map(([name]) => name + '.png'),
+  models: outfits.map(({ id }) => id + '.glb'),
+  looks: outfits.map(({ id }) => id + '.png'),
   moves: Object.keys(moves).map((name) => name + '.webp'),
 }
 

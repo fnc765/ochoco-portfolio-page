@@ -39,16 +39,13 @@ try {
       if (stage.id !== id) await stage.load(id)
       stage.angle = action ? 0 : -0.16
       if (action) stage.actor.react(action, 0)
-      const tall = id === 'witch'
-      const pose = action
-        ? { x: 96, y: 174, size: 155 }
-        : { x: 104, y: tall ? 196 : 216, size: tall ? 172 : 220 }
+      const pose = action ? { x: 96, y: 174, size: 155 } : { x: 104, y: 216, size: 220 }
       stage.draw(time, 0.033, pose, null, !action)
       return action ? canvas.toDataURL('image/webp', 0.9) : canvas.toDataURL('image/png')
     }
   })
   const previews = []
-  for (const [id] of outfits) {
+  for (const { id } of outfits) {
     const image = await page.evaluate((id) => window.render({ id, time: 0 }), id)
     previews.push(['looks', id + '.png', image])
   }

@@ -9,6 +9,7 @@ on:
       - '.gitmodules'
       - 'assets/ochoco-mini'
       - 'tools/mini-ar/assets.mjs'
+      - 'tools/mini-ar/tests/assets.test.mjs'
       - 'tools/mini-ar/src/outfits.js'
       - 'tools/mini-ar/src/motions.js'
   workflow_dispatch:
@@ -32,6 +33,7 @@ jobs:
 
       - name: Validate models and thumbnails without publishing
         run: |
+          node --test tools/mini-ar/tests/assets.test.mjs
           node tools/mini-ar/assets.mjs
           for folder in models looks moves; do
             echo "$folder: $(find "particleAnimation/mini-ar/$folder" -type f | wc -l)"
