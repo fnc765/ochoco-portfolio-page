@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#fff4f2" />
+    <meta name="theme-color" content="#141414" />
     <meta
       name="description"
       content="名刺にかざすとミニシフォンが登場。指先で遊んだり、一緒に写真を撮ったりしよう！"
@@ -66,29 +66,11 @@
         <div id="finder" hidden><i></i><i></i><i></i><i></i></div>
       </div>
       <header>
-        <div class="brand">
-          <svg viewBox="0 0 64 54" class="logo" aria-hidden="true">
-            <path fill="#ed4866" d="M25 23 12 48l10-3 5 7 6-27 8 27 4-8 10 2-17-25Z" />
-            <path
-              fill="#fd6a80"
-              stroke="#d8415c"
-              stroke-width="3"
-              d="M32 17C4-5 2 3 4 23c1 12 6 14 28 1 19 11 29 13 29-6C61 1 58-4 32 17Z"
-            />
-            <path stroke="#ffb8b6" stroke-width="4" stroke-linecap="round" d="M12 10l8 4m24 0 8-4" />
-            <rect
-              x="25"
-              y="13"
-              width="15"
-              height="15"
-              rx="6"
-              fill="#ed4866"
-              stroke="#d8415c"
-              stroke-width="3"
-            />
-          </svg>
-          <h1>ミニシフォン <b>AR</b></h1>
-        </div>
+        <a class="back-link" href="../" aria-label="ポートフォリオに戻る">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7" /></svg>
+          Portfolio
+        </a>
+        <h1>ミニシフォン AR</h1>
         <div class="toolbar">
           <button id="dress" aria-haspopup="dialog">
             <svg><use href="#shirt" /></svg><span>赤リボンセーラー</span><svg><use href="#down" /></svg>
@@ -129,7 +111,7 @@
         <button id="start" class="main" disabled>
           <svg><use href="#camera" /></svg>カメラで召喚する
         </button>
-        <p>名刺にかざしてね。初回は約19 MB読み込むよ</p>
+        <p>名刺にかざしてね。初回の読み込みは約19 MB</p>
       </div>
       <div id="live" hidden>
         <button id="mode">マーカーなしで置く</button>
@@ -216,6 +198,7 @@
         ミニの3Dモデルと見本画像は、サイトのコードに適用されるMITライセンスの対象外です。
       </p>
       <a href="./dist/licenses.txt" target="_blank" rel="noopener">使用ライブラリのライセンス ↗</a>
+      <br /><a href="./fonts/OFL.txt" target="_blank" rel="noopener">M PLUS Rounded 1c のライセンス ↗</a>
     </dialog>
     <dialog id="photo" aria-labelledby="photo-title">
       <div class="heading">
