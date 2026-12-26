@@ -6,7 +6,9 @@ on:
     paths:
       - 'particleAnimation/**'
       - 'tools/mini-ar/**'
-      - 'tools/deploy/**'
+      - 'tools/deploy/*.mjs'
+      - '!tools/deploy/*.test.mjs'
+      - 'tools/deploy/wrangler.toml.template'
       - '.gitmodules'
       - 'assets/ochoco-mini'
       - 'ohatsui/functions/**'
