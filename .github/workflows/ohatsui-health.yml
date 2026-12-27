@@ -1,0 +1,78 @@
+name: Ohatsui health
+
+on:
+  schedule:
+    # Independent of both local timers. GitHub may run this later.
+    - cron: '32 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '確認のみ（Discord送信・状態保存なし）'
+        type: boolean
+        default: true
+      from_timer:
+        description: '監視タイマー専用の稼働報告'
+        type: boolean
+        default: false
+      clock_ok:
+        description: '監視タイマー専用・起動処理正常'
+        type: boolean
+        default: false
+      backup_ok:
+        description: '監視タイマー専用・バックアップ正常'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ohatsui-health
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    if: >-
+      github.repository == 'fnc765/ochoco-portfolio-page' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ohatsui
+      - name: Restore last acknowledged health state
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/ohatsui-health.json
+          key: ohatsui-health-v1-${{ github.run_id }}
+          restore-keys: ohatsui-health-v1-
+      - name: Inspect scheduled jobs and timers
+        id: health
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          FROM_TIMER: ${{ inputs.from_timer || false }}
+          CLOCK_OK: ${{ inputs.clock_ok || false }}
+          BACKUP_OK: ${{ inputs.backup_ok || false }}
+        run: python3 -B tools/ohatsui/health.py
+      - name: Notify Discord on incident or recovery
+        if: steps.health.outputs.notify == 'true' && !inputs.dry_run
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$DISCORD_WEBHOOK_URL"
+          code=$(curl -q -s --proto '=https' --max-time 20 -o /dev/null -w '%{http_code}' \
+            --url-query 'wait=true' -H 'Content-Type: application/json' \
+            --data-binary "@$RUNNER_TEMP/ohatsui-notice.json" "$DISCORD_WEBHOOK_URL")
+          echo "Discord HTTP $code"
+          test "$code" = 200
+      - name: Acknowledge changes only after successful delivery
+        if: success() && steps.health.outputs.changed == 'true' && !inputs.dry_run
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .cache/ohatsui-health.json
+          key: ohatsui-health-v1-${{ github.run_id }}

@@ -1,0 +1,18 @@
+[Unit]
+Description=Report Ohatsui timer and backup health to GitHub
+StartLimitIntervalSec=12min
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B -E -s %h/.local/lib/ohatsui-health/heartbeat.py
+Environment=GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+UnsetEnvironment=GH_TOKEN GITHUB_TOKEN GH_HOST PYTHONPATH
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+Restart=on-failure
+RestartSec=2min
+TimeoutStartSec=60s

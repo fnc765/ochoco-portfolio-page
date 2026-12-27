@@ -22,10 +22,10 @@ async function fetchEngagement(tweetId) {
         const tweet = data.tweet;
         if (!tweet) return null;
 
-        return {
-            like_count:    tweet.likes    ?? tweet.like_count    ?? tweet.favorites ?? 0,
-            retweet_count: tweet.retweets ?? tweet.retweet_count ?? tweet.reposts   ?? 0,
-        };
+        const likes = tweet.likes ?? tweet.like_count ?? tweet.favorites;
+        const retweets = tweet.retweets ?? tweet.retweet_count ?? tweet.reposts;
+        if (![likes, retweets].every(value => Number.isSafeInteger(value) && value >= 0)) return null;
+        return { like_count: likes, retweet_count: retweets };
     } catch {
         return null;
     }
@@ -82,9 +82,16 @@ export async function onRequestGet({ request, env }) {
                     like_count: engagement.like_count,
                     retweet_count: engagement.retweet_count,
                 });
-            } else {
-                updated.push(tweet);
             }
+        }
+
+        // Keep the last known counts for failed posts. A partial refresh must
+        // fail the scheduled job without returning post contents on error.
+        if (updated.length !== todayTweets.length) {
+            return Response.json({
+                error: 'Engagement fetch failed',
+                failed: todayTweets.length - updated.length,
+            }, { status: 502, headers: { 'Cache-Control': 'no-store' } });
         }
 
         return Response.json({

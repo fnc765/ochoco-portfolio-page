@@ -122,3 +122,33 @@ test('the refresh job can still update only the counters of today’s posts', as
   assert.equal(response.status, 200)
   assert.deepEqual(writes, [[2, 1, 7]])
 })
+
+test('partial refresh preserves old counts, reports upstream failures and accepts real zeroes', async t => {
+  const rows = Array.from({length: 6}, (_, id) => ({id, tweet_id: String(id), text: 'private'}))
+  const writes = []
+  const DB = {
+    prepare(sql) {
+      if (sql.startsWith('SELECT ')) return { bind: () => ({ all: async () => ({ results: rows }) }) }
+      assert.match(sql, /^UPDATE tweets /)
+      return { bind: (...args) => ({ run: async () => writes.push(args) }) }
+    },
+  }
+  const responses = [
+    Response.json({ tweet: { likes: 0, retweets: 0 } }),
+    new Response('private', { status: 503 }),
+    new Response('bad json'),
+    Response.json({ tweet: { likes: 7 } }),
+    Response.json({ tweet: { likes: -1, retweets: 2 } }),
+    Response.json({ tweet: { favorites: 8, reposts: 3 } }),
+  ]
+  t.mock.method(globalThis, 'fetch', async () => responses.shift())
+  const response = await call(refresh, 'refresh', { ...keys, DB })
+  assert.equal(response.status, 502)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await response.json(), { error: 'Engagement fetch failed', failed: 4 })
+  assert.deepEqual(writes, [[0, 0, 0], [8, 3, 5]])
+  rows.length = 0
+  const empty = await call(refresh, 'refresh', { ...keys, DB })
+  assert.equal(empty.status, 200)
+  assert.deepEqual((await empty.json()).updated, [])
+})

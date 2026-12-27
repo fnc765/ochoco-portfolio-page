@@ -83,8 +83,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$DISCORD_WEBHOOK_URL" ]; then
-            echo "::warning::Discord notifications are not configured"
-            exit 0
+            echo "::error::Discord notifications are not configured"
+            exit 1
           fi
           payload=$(jq -n --arg day "$TODAY" '{
             content: ("【おはつい通知】" + $day + " のおはついがまだ登録されていません！"),

@@ -37,3 +37,30 @@ systemctl --user disable --now ohatsui-clock.timer
 ~~~
 
 停止しても GitHub の予備は継続します。ワークフローを旧版に戻す場合は、先にタイマーを停止してください。
+
+## 異常と復旧の通知
+
+[監視ワークフロー](../../.github/workflows/ohatsui-health.yml)は、通常の未投稿通知と同じ Discord に、異常を初めて確認したときと復旧時にまとめて通知します。通知先は GitHub の DISCORD_WEBHOOK_URL です。監視にはアプリの API 鍵やバックアップ用の鍵を渡しません。通知からの自動再実行はありません。
+
+- 別のユーザータイマーが毎時14分と44分に main の監視を起動します。定期実行とバックアップについて、タイマーの停止、直近のサービス失敗、起動要求の遅れ（8分以上）、復元検証の遅れ（7時間半超）を確認します。PC から渡すのは真偽値だけです。公開リポジトリの Actions 入力やキャッシュには稼働状況が残り得ます。
+- GitHub 側でも毎時32分に確認を予約します。最後の稼働報告から75分以上経過した時点で検知します。GitHub の遅延や障害で通知が遅れる場合があります。
+- main の本処理のジョブが失敗・中断した場合、または予定から30分以上経っても完了を確認できない場合に通知します。手動実行、確認用実行、重複スキップは判定に含めません。投稿0件は正常です。反応数の取得が一部失敗した場合、失敗分は前回値を維持し、処理全体は失敗として報告します。
+- 監視開始時には直近90分を確認します。以降は前回の続きを最大24時間さかのぼります。実行履歴を取得できないときは、その旨を通知し、対象処理の判定を保留します。
+- 状態と確認済み時刻は Actions キャッシュに保存します。Discord の応答が成功した場合のみ通知済みとします。送信に失敗した場合は次回に再判定します。キャッシュが消失した場合は初回扱いとなり、重複通知や復旧通知の欠落があり得ます。Discord 自体の障害は Actions の失敗履歴で確認してください。
+
+通常の定期実行とバックアップを設定し、main に監視ワークフローを反映した後、以下を実行します。確認用実行では Discord 送信と状態の保存を行いません。
+
+~~~sh
+python3 -B tools/ohatsui/test_health.py
+python3 -B tools/ohatsui/heartbeat.py --local
+python3 -B tools/ohatsui/heartbeat.py --dry-run
+sh tools/ohatsui/install-health.sh
+systemctl --user start ohatsui-health.service
+systemctl --user list-timers 'ohatsui-*'
+~~~
+
+監視を停止する場合は GitHub Actions の Ohatsui health を無効化し、PC で次を実行します。PC 側だけを止めると稼働報告が届かない旨の通知が発生します。
+
+~~~sh
+systemctl --user disable --now ohatsui-health.timer
+~~~

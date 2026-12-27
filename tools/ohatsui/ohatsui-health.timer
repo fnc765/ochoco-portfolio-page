@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Ohatsui timers and workflow results twice an hour (JST)
+
+[Timer]
+OnCalendar=*-*-* *:14,44:00 Asia/Tokyo
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
