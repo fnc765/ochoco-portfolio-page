@@ -1,8 +1,10 @@
+import { authorize } from '../../auth.js';
+
 /**
  * GET /api/check-today
  * 今日（JST）のおはついが登録済みかどうかをチェックするエンドポイント。
  *
- * 認証: COLLECT_SECRET による Bearer トークン認証（refresh-today.js と同一方式）
+ * 認証: OHATSUI_CHECK_SECRET による Bearer トークン認証
  * GitHub Actions cron から毎日 JST 11:00 に呼び出される想定。
  *
  * レスポンス:
@@ -12,41 +14,16 @@
 
 const GREETING_TYPES = ['ohachoco', 'konchoco', 'konbanchoco'];
 
-/**
- * トークンと秘密をSHA-256でハッシュ化して定数時間比較（長さ漏洩防止）
- *
- * !! この関数は refresh-today.js / collect.js と同一実装です。
- * !! 変更時は全ファイルを同期してください。
- * TODO: shared/auth.js に共通化
- */
-async function timingSafeCompare(token, secret) {
-    const enc = new TextEncoder();
-    const [hashA, hashB] = await Promise.all([
-        crypto.subtle.digest('SHA-256', enc.encode(token)),
-        crypto.subtle.digest('SHA-256', enc.encode(secret)),
-    ]);
-    return crypto.subtle.timingSafeEqual(hashA, hashB);
-}
-
 export async function onRequestGet({ request, env }) {
-    // ── 認証チェック ──────────────────────────────────────────────
-    // refresh-today.js L44-52 と同一パターン
-    const secret = env.COLLECT_SECRET;
-    if (!secret) {
-        return Response.json({ error: 'COLLECT_SECRET not configured' }, { status: 503 });
-    }
-    const authHeader = request.headers.get('Authorization') ?? '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    if (!(await timingSafeCompare(token, secret))) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const { error } = await authorize(request, env, 'check');
+    if (error) return error;
 
     if (!env.DB) {
         return Response.json({ error: 'DB not configured' }, { status: 503 });
     }
 
     // ── JST 今日の日付範囲計算 ──────────────────────────────────────
-    // !! refresh-today.js L59-64 と同一ロジック。変更時は同期してください。
+    // !! refresh-today.js と同一ロジック。変更時は同期してください。
     const now = new Date();
     const jstOffset = 9 * 60 * 60 * 1000;
     const jstNow = new Date(now.getTime() + jstOffset);

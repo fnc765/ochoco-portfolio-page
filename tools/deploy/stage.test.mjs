@@ -24,8 +24,10 @@ test('only the approved runtime files enter the public root', async t => {
   }
   await mkdir(join(cwd, 'ohatsui/functions'), { recursive: true })
   await writeFile(join(cwd, 'ohatsui/functions/index.js'), 'fixture')
+  await writeFile(join(cwd, 'ohatsui/auth.js'), 'auth-fixture')
   const env = { GITHUB_SHA: 'a'.repeat(40), GITHUB_RUN_ID: '17', GITHUB_RUN_ATTEMPT: '3' }
   execFileSync(process.execPath, [resolve('tools/deploy/stage.mjs')], { cwd, env })
+  assert.equal(await readFile(join(cwd, 'pages-stage/auth.js'), 'utf8'), 'auth-fixture')
   const root = join(cwd, 'pages-stage/public')
   const publicFiles = (await readdir(root, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile())
     .map(entry => join(entry.parentPath, entry.name).slice(root.length + 1))

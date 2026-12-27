@@ -1,9 +1,11 @@
+import { authorize } from '../../auth.js';
+
 /**
  * GET /api/refresh-today
  * 今日のおはついツイートの最新エンゲージメント (like_count, retweet_count) を
  * FixTweet API から再取得して D1 を更新し、更新後のデータを返す。
  *
- * 認証: COLLECT_SECRET による Bearer トークン認証
+ * 認証: OHATSUI_REFRESH_SECRET による Bearer トークン認証
  * GitHub Actions cron から1時間ごとに呼び出される想定。
  */
 
@@ -29,27 +31,9 @@ async function fetchEngagement(tweetId) {
     }
 }
 
-/** トークンと秘密をSHA-256でハッシュ化して定数時間比較（長さ漏洩防止） */
-async function timingSafeCompare(token, secret) {
-    const enc = new TextEncoder();
-    const [hashA, hashB] = await Promise.all([
-        crypto.subtle.digest('SHA-256', enc.encode(token)),
-        crypto.subtle.digest('SHA-256', enc.encode(secret)),
-    ]);
-    return crypto.subtle.timingSafeEqual(hashA, hashB);
-}
-
 export async function onRequestGet({ request, env }) {
-    // 認証チェック: COLLECT_SECRET による Bearer トークン認証
-    const secret = env.COLLECT_SECRET;
-    if (!secret) {
-        return Response.json({ error: 'COLLECT_SECRET not configured' }, { status: 503 });
-    }
-    const authHeader = request.headers.get('Authorization') ?? '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    if (!(await timingSafeCompare(token, secret))) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const { error } = await authorize(request, env, 'refresh');
+    if (error) return error;
 
     if (!env.DB) {
         return Response.json({ error: 'DB not configured' }, { status: 503 });
@@ -68,6 +52,12 @@ export async function onRequestGet({ request, env }) {
             'SELECT id, tweet_id, text, created_at, image_url, like_count, retweet_count, type' +
             ' FROM tweets WHERE created_at >= ?1 AND created_at <= ?2'
         ).bind(startUtc, endUtc).all();
+
+        if (new URL(request.url).searchParams.get('dry_run') === 'true') {
+            return Response.json({ dry_run: true, updated: [] }, {
+                headers: { 'Cache-Control': 'no-store' },
+            });
+        }
 
         if (todayTweets.length === 0) {
             return Response.json({

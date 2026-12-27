@@ -1,3 +1,5 @@
+import { authorize } from '../../auth.js';
+
 /**
  * POST /api/collect
  * IFTTT Webhook からおはついデータを受け取り D1 に保存する
@@ -53,16 +55,6 @@ function isAllowedImageUrl(imageUrl) {
     } catch {
         return false;
     }
-}
-
-/** トークンと秘密をSHA-256でハッシュ化して定数時間比較（長さ漏洩防止） */
-async function timingSafeCompare(token, secret) {
-    const enc = new TextEncoder();
-    const [hashA, hashB] = await Promise.all([
-        crypto.subtle.digest('SHA-256', enc.encode(token)),
-        crypto.subtle.digest('SHA-256', enc.encode(secret)),
-    ]);
-    return crypto.subtle.timingSafeEqual(hashA, hashB);
 }
 
 /** FixTweet API (api.fxtwitter.com) からツイートデータを取得するヘルパー（APIキー不要） */
@@ -176,18 +168,8 @@ async function cacheImageToR2(imagesBucket, tweetId, imageUrl) {
 
 export async function onRequestPost(context) {
     const { request, env } = context;
-    // 認証チェック: COLLECT_SECRET が未設定なら 503、トークン不一致なら 401
-    // タイミング攻撃を防ぐため定数時間比較 (crypto.subtle.timingSafeEqual) を使用
-    const secret = env.COLLECT_SECRET;
-    if (!secret) {
-        return Response.json({ error: 'COLLECT_SECRET not configured' }, { status: 503 });
-    }
-    const authHeader = request.headers.get('Authorization') ?? '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const authorized = await timingSafeCompare(token, secret);
-    if (!authorized) {
-        return Response.json({ error: 'Invalid token' }, { status: 401 });
-    }
+    const { error } = await authorize(request, env, 'admin');
+    if (error) return error;
 
     if (!env.DB) {
         return Response.json({ error: 'DB not configured' }, { status: 503 });

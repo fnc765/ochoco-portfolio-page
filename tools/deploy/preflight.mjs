@@ -33,8 +33,9 @@ export async function preflight({ CF_ACCOUNT_ID: account, CF_API_TOKEN: token, C
       production.r2_buckets.IMAGES.jurisdiction) {
     throw Error('Expected production DB and IMAGES bindings')
   }
-  if (production.env_vars?.COLLECT_SECRET?.type !== 'secret_text') {
-    throw Error('Register COLLECT_SECRET as a production secret before deploying')
+  for (const key of ['COLLECT_SECRET', 'OHATSUI_CHECK_SECRET', 'OHATSUI_REFRESH_SECRET', 'OHATSUI_PRUNE_SECRET']) {
+    if (production.env_vars?.[key]?.type !== 'secret_text') throw Error('Missing production secret: ' + key)
+    if (Object.hasOwn(preview?.env_vars ?? {}, key)) throw Error('Remove production credentials from preview: ' + key)
   }
   // Wrangler owns the deployed configuration. Stop on any populated binding group
   // not represented in the template, including types introduced after this script.
@@ -54,8 +55,7 @@ export async function preflight({ CF_ACCOUNT_ID: account, CF_API_TOKEN: token, C
     if (database.uuid !== id || database.name !== 'ohatui-tweets') throw Error('Unexpected D1 database')
   }
   const reviewPreview = Object.values(preview?.d1_databases ?? {}).some(db => db?.id === id) ||
-    Object.values(preview?.r2_buckets ?? {}).some(bucket => bucket?.name === 'ohatui-images') ||
-    Boolean(preview?.env_vars?.COLLECT_SECRET)
+    Object.values(preview?.r2_buckets ?? {}).some(bucket => bucket?.name === 'ohatui-images')
 
   const template = await readFile(new URL('wrangler.toml.template', import.meta.url), 'utf8')
   if (production.always_use_latest_compatibility_date ||
@@ -71,7 +71,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (process.argv[2] === '--check') {
     if (config !== await readFile(file, 'utf8')) throw Error('Production configuration changed during deployment')
   } else {
-    if (reviewPreview) console.warn('::warning::Review existing preview connections and secret names separately.')
+    if (reviewPreview) console.warn('::warning::Review existing preview connections separately.')
     await writeFile(file, config, { flag: 'wx' })
   }
 }

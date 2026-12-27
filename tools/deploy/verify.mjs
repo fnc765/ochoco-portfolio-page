@@ -12,8 +12,8 @@ export async function verify(env, request = fetch, wait = delay) {
       const version = await response.json()
       return version.revision === revision && version.release === release
     }],
-    // The read-only daily check rejects missing credentials with 401. When
-    // its server secret is missing it reports 503 instead. Never send a key.
+    // Admin and daily check must be protected and configured. Never send a key.
+    ['/api/avatars', 401],
     ['/api/check-today', 401],
     ['/api/tweets', 200, async response => {
       const rows = await response.json()

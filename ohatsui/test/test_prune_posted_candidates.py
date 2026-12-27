@@ -104,11 +104,18 @@ def make_site() -> FakeSite:
 
 
 class TestPublicJob(unittest.TestCase):
+    def test_no_fallback_to_admin_key(self):
+        with patch.dict(pp.os.environ, {'COLLECT_SECRET': 'fixture'}, clear=True), \
+             patch.object(sys, 'argv', ['prune']), patch.object(pp, 'SiteClient') as client, \
+             redirect_stdout(io.StringIO()):
+            self.assertEqual(pp.main(), 1)
+            client.assert_not_called()
+
     def test_summary_hides_ids_and_keeps_dry_run(self):
         site = make_site()
         output = io.StringIO()
         with patch.object(pp, 'SiteClient', return_value=site), \
-             patch.dict(pp.os.environ, {'COLLECT_SECRET': 'fixture'}, clear=True), \
+             patch.dict(pp.os.environ, {'OHATSUI_PRUNE_SECRET': 'fixture'}, clear=True), \
              patch.object(sys, 'argv', ['prune', '--summary-only', '--dry-run']), redirect_stdout(output):
             self.assertEqual(pp.main(), 0)
         self.assertEqual(site.delete_calls, [])

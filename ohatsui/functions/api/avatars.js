@@ -1,3 +1,5 @@
+import { authorize } from '../../auth.js';
+
 /**
  * GET  /api/avatars  — 登録済みマイアバター一覧 (R2: candidates/avatars.json) を返す
  * POST /api/avatars  — 切り抜いた顔参照画像 (320x320 JPEG Base64) を R2 に保存しアバター登録/追加する
@@ -14,29 +16,6 @@ const MAX_AVATARS = 20;
 const MAX_REFS_PER_AVATAR = 3;
 const MAX_IMAGE_BYTES = 300 * 1024; // 320x320 JPEG は通常 15〜40KB
 const AVATAR_ID_RE = /^av_[a-f0-9]{8}$/;
-
-/** トークンと秘密をSHA-256でハッシュ化して定数時間比較（長さ漏洩防止） */
-async function timingSafeCompare(token, secret) {
-    const enc = new TextEncoder();
-    const [hashA, hashB] = await Promise.all([
-        crypto.subtle.digest('SHA-256', enc.encode(token)),
-        crypto.subtle.digest('SHA-256', enc.encode(secret)),
-    ]);
-    return crypto.subtle.timingSafeEqual(hashA, hashB);
-}
-
-async function authorize(request, env) {
-    const secret = env.COLLECT_SECRET;
-    if (!secret) {
-        return Response.json({ error: 'COLLECT_SECRET not configured' }, { status: 503 });
-    }
-    const authHeader = request.headers.get('Authorization') ?? '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    if (!token || !(await timingSafeCompare(token, secret))) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-}
 
 function randomHex(byteLen) {
     const arr = new Uint8Array(byteLen);
@@ -82,8 +61,8 @@ async function loadAvatarsDoc(imagesBucket) {
 }
 
 export async function onRequestGet({ request, env }) {
-    const authErr = await authorize(request, env);
-    if (authErr) return authErr;
+    const { error } = await authorize(request, env, 'admin');
+    if (error) return error;
 
     if (!env.IMAGES) {
         return Response.json({ error: 'R2 bucket IMAGES not configured' }, { status: 503 });
@@ -104,8 +83,8 @@ export async function onRequestGet({ request, env }) {
 }
 
 export async function onRequestPost({ request, env }) {
-    const authErr = await authorize(request, env);
-    if (authErr) return authErr;
+    const { error } = await authorize(request, env, 'admin');
+    if (error) return error;
 
     if (!env.IMAGES) {
         return Response.json({ error: 'R2 bucket IMAGES not configured' }, { status: 503 });

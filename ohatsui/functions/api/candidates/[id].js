@@ -1,13 +1,14 @@
+import { authorize } from '../../../auth.js';
+
 /**
  * GET    /api/candidates/:id?variant=thumb|full
  * DELETE /api/candidates/:id
  *
  * 未投稿おはつい候補の画像配信（サムネ/フル解像度）と、手動除外（R2削除 + dismissed記録）。
  *
- * 認証: COLLECT_SECRET による Bearer トークン認証必須
+ * 認証: 管理用、または投稿済み候補の整理専用（一覧はIDのみ、画像はサムネのみ）
  * バインディング:
  *   env.IMAGES         -> R2 bucket "ohatui-images"
- *   env.COLLECT_SECRET -> 管理用シークレット
  */
 
 const CANDIDATE_ID_RE = /^[a-f0-9]{16}$/;
@@ -16,32 +17,9 @@ const MANIFEST_KEY = 'candidates/manifest.json';
 const DISMISSED_KEY = 'candidates/dismissed.json';
 const MAX_DISMISSED_IDS = 2000;
 
-/** トークンと秘密をSHA-256でハッシュ化して定数時間比較（長さ漏洩防止） */
-async function timingSafeCompare(token, secret) {
-    const enc = new TextEncoder();
-    const [hashA, hashB] = await Promise.all([
-        crypto.subtle.digest('SHA-256', enc.encode(token)),
-        crypto.subtle.digest('SHA-256', enc.encode(secret)),
-    ]);
-    return crypto.subtle.timingSafeEqual(hashA, hashB);
-}
-
-async function authorize(request, env) {
-    const secret = env.COLLECT_SECRET;
-    if (!secret) {
-        return Response.json({ error: 'COLLECT_SECRET not configured' }, { status: 503 });
-    }
-    const authHeader = request.headers.get('Authorization') ?? '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    if (!token || !(await timingSafeCompare(token, secret))) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-}
-
 export async function onRequestGet({ request, params, env }) {
-    const authErr = await authorize(request, env);
-    if (authErr) return authErr;
+    const { error, role } = await authorize(request, env, 'admin', 'prune');
+    if (error) return error;
 
     if (!env.IMAGES) {
         return Response.json({ error: 'R2 bucket IMAGES not configured' }, { status: 503 });
@@ -58,6 +36,12 @@ export async function onRequestGet({ request, params, env }) {
         return Response.json({ error: 'Invalid variant (must be thumb or full)' }, { status: 400 });
     }
 
+    if (role === 'prune' && variant !== 'thumb') {
+        return Response.json({ error: 'Forbidden' }, {
+            status: 403, headers: { 'Cache-Control': 'no-store' },
+        });
+    }
+
     const key = `candidates/${variant}/${id}.jpg`;
     try {
         const obj = await env.IMAGES.get(key);
@@ -71,8 +55,7 @@ export async function onRequestGet({ request, params, env }) {
         return new Response(obj.body, {
             headers: {
                 'Content-Type': contentType,
-                // id は内容ハッシュのためブラウザ側で安全にキャッシュ可能（共有CDNには乗せない）
-                'Cache-Control': 'private, max-age=86400, immutable',
+                'Cache-Control': 'private, no-store',
                 'X-Content-Type-Options': 'nosniff',
             },
         });
@@ -83,8 +66,8 @@ export async function onRequestGet({ request, params, env }) {
 }
 
 export async function onRequestDelete({ request, params, env }) {
-    const authErr = await authorize(request, env);
-    if (authErr) return authErr;
+    const { error } = await authorize(request, env, 'admin', 'prune');
+    if (error) return error;
 
     if (!env.IMAGES) {
         return Response.json({ error: 'R2 bucket IMAGES not configured' }, { status: 503 });

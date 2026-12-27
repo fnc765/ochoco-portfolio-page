@@ -28,17 +28,35 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('COLLECT_SECRET', str(release))
         self.assertNotIn('secrets.', str(workflow('portfolio-checks')))
         for name in ['check-ohatsui-today', 'refresh-today-tweets', 'prune-posted-candidates']:
-            job, = workflow(name)['jobs'].values()
+            config = workflow(name)
+            job, = config['jobs'].values()
+            role, = config['jobs'].keys()
+            key = 'OHATSUI_' + role.upper() + '_SECRET'
+            self.assertEqual(job['environment'], {'name': 'ohatsui-' + role, 'deployment': 'false'})
+            self.assertEqual(config['on']['workflow_dispatch']['inputs']['dry_run']['type'], 'boolean')
+            self.assertNotIn('COLLECT_SECRET', str(config))
+            refs = [value for step in job['steps'] for value in step.get('env', {}).values()
+                    if 'secrets.' in value and 'DISCORD_WEBHOOK_URL' not in value]
+            self.assertEqual(refs, ['$' + '{{ secrets.' + key + ' }}'])
+            if role == 'check':
+                self.assertIn('!inputs.dry_run', job['steps'][1]['if'])
             self.assertEqual(job['if'], "github.ref == 'refs/heads/main'")
 
-    def shell(self, name, body, status=200, step=0, success=True):
-        job, = workflow(name)['jobs'].values()
+    def shell(self, name, body, status=200, step=0, success=True, dry_run=False):
+        (role, job), = workflow(name)['jobs'].items()
         script = job['steps'][step]['run']
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / 'output'
             # A shell function prevents the steps from making actual HTTP requests.
             stub = """
             curl() {
+              if [ "$1" = "-q" ]; then
+                read -r line
+                test "$line" = "Authorization: Bearer fixture-key"
+                if [ "$DRY_RUN" = true ]; then
+                  [[ "$*" == *refresh-today?dry_run=true ]]
+                fi
+              fi
               while [ "$#" -gt 0 ]; do
                 case "$1" in
                   -o) printf '%s' "$REPLY_BODY" > "$2"; shift ;;
@@ -50,7 +68,8 @@ class WorkflowTests(unittest.TestCase):
             }
             """
             result = subprocess.run(['bash', '-ec', stub + script], cwd=temp, timeout=10,
-                env={'PATH': os.defpath, 'GITHUB_OUTPUT': str(output), 'COLLECT_SECRET': 'fixture-key',
+                env={'PATH': os.defpath, 'GITHUB_OUTPUT': str(output), 'DRY_RUN': str(dry_run).lower(),
+                     'OHATSUI_' + role.upper() + '_SECRET': 'fixture-key',
                      'REPLY_BODY': json.dumps(body), 'REPLY_STATUS': str(status),
                      'TODAY': '2026-12-25', 'DISCORD_WEBHOOK_URL': 'https://example.invalid'},
                 capture_output=True, text=True)
@@ -79,6 +98,8 @@ class WorkflowTests(unittest.TestCase):
     def test_refresh_is_checked_without_logging_posts(self):
         name = 'refresh-today-tweets'
         self.shell(name, {'updated': []})
+        self.shell(name, {'updated': [], 'dry_run': True}, dry_run=True)
+        self.shell(name, {'updated': []}, dry_run=True, success=False)
         self.shell(name, {'updated': [{'text': 'fixture-body'}]})
         self.shell(name, {'updated': 'fixture-body'}, success=False)
         self.shell(name, {'error': 'fixture-body'}, status=401, success=False)

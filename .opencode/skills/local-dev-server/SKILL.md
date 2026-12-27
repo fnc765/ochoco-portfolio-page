@@ -102,7 +102,10 @@ R2 はローカルエミュレーション（MinIO 風、`:8788` の binding 経
 
 ```bash
 # ohatsui/.dev.vars
-COLLECT_SECRET=replace-with-your-local-secret
+COLLECT_SECRET=local-admin-fixture
+OHATSUI_CHECK_SECRET=local-check-fixture
+OHATSUI_REFRESH_SECRET=local-refresh-fixture
+OHATSUI_PRUNE_SECRET=local-prune-fixture
 ```
 
 `wrangler pages dev` が自動で読み込む。
@@ -122,11 +125,11 @@ COLLECT_SECRET=replace-with-your-local-secret npx wrangler pages dev . --d1=DB -
 curl -s http://localhost:8788/api/tweets | jq
 
 # 認証必要 API
-curl -s -H "Authorization: Bearer $COLLECT_SECRET" \
-  http://localhost:8788/api/refresh-today | jq
+curl -s -H "Authorization: Bearer $OHATSUI_REFRESH_SECRET" \
+  http://localhost:8788/api/refresh-today?dry_run=true | jq
 
 # FixTweet 経由ツイート取得
-curl -s "http://localhost:8788/api/fetch-tweet?url=https://x.com/ochoco0215/status/2033698551092617246" | jq
+curl -s -H "Authorization: Bearer $COLLECT_SECRET" "http://localhost:8788/api/fetch-tweet?url=https://x.com/ochoco0215/status/2033698551092617246" | jq
 ```
 
 ### ローカル D1 のマイグレーション

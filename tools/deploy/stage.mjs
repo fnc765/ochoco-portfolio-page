@@ -9,6 +9,7 @@ if (!/^[0-9a-f]{40}$/.test(revision) || !/^\d+-\d+$/.test(release)) throw Error(
 
 const site = 'pages-stage/public'
 await mkdir('pages-stage')
+await copyFile('ohatsui/auth.js', 'pages-stage/auth.js')
 await cp('ohatsui/functions', 'pages-stage/functions', { recursive: true })
 
 const paths = [

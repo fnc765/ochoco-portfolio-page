@@ -1,3 +1,5 @@
+import { authorize } from '../../../auth.js';
+
 /**
  * GET    /api/avatars/:id  — 顔参照サムネイル画像 (:id = r_xxxxxx) を配信
  * DELETE /api/avatars/:id  — アバター全体 (:id = av_xxxx) または個別の顔画像 (:id = r_xxxxxx) を削除
@@ -10,32 +12,9 @@ const AVATAR_IMG_PREFIX = 'candidates/avatars/';
 const AVATAR_ID_RE = /^av_[a-f0-9]{8}$/;
 const REF_ID_RE = /^r_[a-f0-9]{12}$/;
 
-/** トークンと秘密をSHA-256でハッシュ化して定数時間比較（長さ漏洩防止） */
-async function timingSafeCompare(token, secret) {
-    const enc = new TextEncoder();
-    const [hashA, hashB] = await Promise.all([
-        crypto.subtle.digest('SHA-256', enc.encode(token)),
-        crypto.subtle.digest('SHA-256', enc.encode(secret)),
-    ]);
-    return crypto.subtle.timingSafeEqual(hashA, hashB);
-}
-
-async function authorize(request, env) {
-    const secret = env.COLLECT_SECRET;
-    if (!secret) {
-        return Response.json({ error: 'COLLECT_SECRET not configured' }, { status: 503 });
-    }
-    const authHeader = request.headers.get('Authorization') ?? '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    if (!token || !(await timingSafeCompare(token, secret))) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-}
-
 export async function onRequestGet({ request, params, env }) {
-    const authErr = await authorize(request, env);
-    if (authErr) return authErr;
+    const { error } = await authorize(request, env, 'admin');
+    if (error) return error;
 
     if (!env.IMAGES) {
         return Response.json({ error: 'R2 bucket IMAGES not configured' }, { status: 503 });
@@ -65,8 +44,8 @@ export async function onRequestGet({ request, params, env }) {
 }
 
 export async function onRequestDelete({ request, params, env }) {
-    const authErr = await authorize(request, env);
-    if (authErr) return authErr;
+    const { error } = await authorize(request, env, 'admin');
+    if (error) return error;
 
     if (!env.IMAGES) {
         return Response.json({ error: 'R2 bucket IMAGES not configured' }, { status: 503 });

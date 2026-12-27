@@ -4,26 +4,34 @@ on:
   schedule:
     - cron: '0 2 * * *' # JST 11:00
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '確認だけ行い、Discord に通知しない'
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
   check:
     if: github.ref == 'refs/heads/main'
+    environment:
+      name: ohatsui-check
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
       - name: Check today's posts
         id: check
         env:
-          COLLECT_SECRET: ${{ secrets.COLLECT_SECRET }}
+          OHATSUI_CHECK_SECRET: ${{ secrets.OHATSUI_CHECK_SECRET }}
         run: |
           set -euo pipefail
-          test -n "$COLLECT_SECRET"
+          test -n "$OHATSUI_CHECK_SECRET"
           body=$(mktemp)
           trap 'rm -f "$body"' EXIT
-          code=$(curl -sS --retry 3 --retry-delay 5 --retry-max-time 40 --max-time 20 \
-            -w '%{http_code}' -o "$body" -H "Authorization: Bearer $COLLECT_SECRET" \
+          code=$(printf 'Authorization: Bearer %s\n' "$OHATSUI_CHECK_SECRET" | curl -q -sS --retry 3 --retry-delay 5 --retry-max-time 40 --max-time 20 \
+            -w '%{http_code}' -o "$body" -H @- \
             https://ochoco-portfolio.pages.dev/api/check-today)
           echo "HTTP $code"
           test "$code" = 200
@@ -43,7 +51,7 @@ jobs:
           echo "Posts today: $(jq -r .tweet_count "$body")"
 
       - name: Notify Discord only for a confirmed empty day
-        if: steps.check.outputs.found == 'false'
+        if: steps.check.outputs.found == 'false' && !inputs.dry_run
         env:
           TODAY: ${{ steps.check.outputs.today }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

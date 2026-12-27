@@ -27,6 +27,9 @@ concurrency:
 jobs:
   prune:
     if: github.ref == 'refs/heads/main'
+    environment:
+      name: ohatsui-prune
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -54,7 +57,7 @@ jobs:
       - name: Prune posted candidates
         id: prune
         env:
-          COLLECT_SECRET: ${{ secrets.COLLECT_SECRET }}
+          OHATSUI_PRUNE_SECRET: ${{ secrets.OHATSUI_PRUNE_SECRET }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           ARGS=(--summary-only --cache-file .cache/posted-hashes.json)

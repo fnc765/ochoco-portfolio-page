@@ -15,8 +15,8 @@ PC なしでも同じ掃除ができるようにする。
 計算したハッシュは --cache-file に保存し、次回は新しい候補・投稿のぶんだけ画像を取得する。
 
 使い方:
-  COLLECT_SECRET=xxx python prune_posted_candidates.py --dry-run     # 判定結果の表示だけ
-  COLLECT_SECRET=xxx python prune_posted_candidates.py               # 実際に外す
+  OHATSUI_PRUNE_SECRET=xxx python prune_posted_candidates.py --dry-run     # 判定結果の表示だけ
+  OHATSUI_PRUNE_SECRET=xxx python prune_posted_candidates.py               # 実際に外す
 
 GitHub Actions では --summary-only を付けて、候補と投稿の対応を公開ログに残さない。
 """
@@ -43,7 +43,7 @@ DEFAULT_MAX_DELETE = 30
 
 
 class SiteClient:
-    """おはついアーカイブの API を呼ぶ（候補まわりは COLLECT_SECRET の Bearer 認証）"""
+    """おはついアーカイブの API を呼ぶ（候補まわりは OHATSUI_PRUNE_SECRET の Bearer 認証）"""
 
     def __init__(self, site_url: str, secret: str, retries: int = 3, pause_sec: float = 0.05):
         self.site_url = site_url.rstrip("/")
@@ -317,9 +317,9 @@ def main() -> int:
     parser.add_argument("--summary-only", action="store_true", help="公開ログに件数と成否だけを表示する")
     args = parser.parse_args()
 
-    secret = os.environ.get("COLLECT_SECRET", "").strip()
+    secret = os.environ.get("OHATSUI_PRUNE_SECRET", "").strip()
     if not secret:
-        print("エラー: 環境変数 COLLECT_SECRET が未設定です")
+        print("エラー: 環境変数 OHATSUI_PRUNE_SECRET が未設定です")
         return 1
 
     site_url = (args.site_url or os.environ.get("OHATSUI_SITE_URL") or sc.DEFAULT_SITE_URL).rstrip("/")

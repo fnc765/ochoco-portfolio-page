@@ -1,3 +1,5 @@
+import { authorize } from '../../auth.js';
+
 /**
  * GET /api/fetch-tweet?url=<tweet_url>
  * FixTweet API (api.fxtwitter.com) を使ってツイートURL から
@@ -22,29 +24,6 @@
  *     "retweet_count": 0
  *   }
  */
-
-/** トークンと秘密をSHA-256でハッシュ化して定数時間比較（長さ漏洩防止） */
-async function timingSafeCompare(token, secret) {
-    const enc = new TextEncoder();
-    const [hashA, hashB] = await Promise.all([
-        crypto.subtle.digest('SHA-256', enc.encode(token)),
-        crypto.subtle.digest('SHA-256', enc.encode(secret)),
-    ]);
-    return crypto.subtle.timingSafeEqual(hashA, hashB);
-}
-
-async function authorize(request, env) {
-    const secret = env.COLLECT_SECRET;
-    if (!secret) {
-        return Response.json({ error: 'COLLECT_SECRET not configured' }, { status: 503 });
-    }
-    const authHeader = request.headers.get('Authorization') ?? '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    if (!token || !(await timingSafeCompare(token, secret))) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-}
 
 /** ツイート ID からクリーンな FixTweet API URL を構築 */
 function buildFxTwitterUrl(tweetId) {
@@ -80,8 +59,8 @@ function parseTweetFields(tweet, tweetId) {
 }
 
 export async function onRequestGet({ request, env }) {
-    const authError = await authorize(request, env);
-    if (authError) return authError;
+    const { error } = await authorize(request, env, 'admin');
+    if (error) return error;
 
     const url = new URL(request.url);
     const tweetUrl = url.searchParams.get('url');

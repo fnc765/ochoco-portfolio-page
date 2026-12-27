@@ -9,11 +9,14 @@ const production = {
   compatibility_date: '2024-09-23T00:00:00Z', compatibility_flags: [], placement: { mode: 'off' },
   d1_databases: { DB: { id: database.uuid } },
   r2_buckets: { IMAGES: { name: 'ohatui-images' } },
-  env_vars: { COLLECT_SECRET: { type: 'secret_text' } },
+  env_vars: {
+    COLLECT_SECRET: { type: 'secret_text' }, OHATSUI_CHECK_SECRET: { type: 'secret_text' },
+    OHATSUI_REFRESH_SECRET: { type: 'secret_text' }, OHATSUI_PRUNE_SECRET: { type: 'secret_text' },
+  },
 }
 const project = {
   name: 'ochoco-portfolio', production_branch: 'main',
-  deployment_configs: { production, preview: structuredClone(production) },
+  deployment_configs: { production, preview: { ...production, env_vars: {} } },
 }
 const success = result => Response.json({ success: true, result })
 
@@ -32,7 +35,20 @@ test('preserves existing production bindings, flags shared previews, never copie
   assert.ok(config.includes('database_id = "' + database.uuid + '"'))
   assert.match(config, /bucket_name = "ohatui-images"/)
   assert.deepEqual(config.match(/^\[.*$/gm), ['[[env.production.d1_databases]]', '[[env.production.r2_buckets]]'])
-  assert.doesNotMatch(config, /preview|COLLECT_SECRET|fixture-only|__DATABASE_ID__/)
+  assert.doesNotMatch(config, /preview|_SECRET|fixture-only|__DATABASE_ID__/)
+})
+
+test('every API credential must be a production-only secret', async () => {
+  for (const key of Object.keys(production.env_vars)) {
+    for (const type of ['missing', 'plain_text', 'preview']) {
+      const fixture = structuredClone(project)
+      const { production, preview } = fixture.deployment_configs
+      if (type === 'missing') delete production.env_vars[key]
+      if (type === 'plain_text') production.env_vars[key].type = type
+      if (type === 'preview') preview.env_vars[key] = production.env_vars[key]
+      await assert.rejects(preflight(env, () => success(fixture)), new RegExp(key))
+    }
+  }
 })
 
 test('a reviewed D1 pin needs no D1 API permissions', async () => {
@@ -69,6 +85,7 @@ function fixture(url, options) {
   assert.equal(options.redirect, 'error')
   switch (url.pathname) {
     case '/print-photo/version.json': return Response.json({ revision: release.GITHUB_SHA, release: '13-2' })
+    case '/api/avatars':
     case '/api/check-today': return new Response('', { status: 401 })
     case '/api/tweets': return Response.json([{ tweet_id: '1' }])
     case '/mini-ar/': return new Response('<script defer src="./dist/app.js"></script>')
@@ -81,7 +98,7 @@ function fixture(url, options) {
 test('checks only the reported release without credentials and retries propagation', async () => {
   let calls = 0
   await verify(release, (...args) => ++calls === 1 ? new Response('', { status: 503 }) : fixture(...args), () => {})
-  assert.equal(calls, 7)
+  assert.equal(calls, 8)
 })
 
 test('never falls back to latest, an alias or a different origin', async () => {
@@ -98,6 +115,7 @@ test('rejects stale revisions, empty DBs and a 200 HTML fallback in place of AR 
     ['/print-photo/version.json', () => Response.json({ revision: 'other', release: '13-2' })],
     ['/api/check-today', () => new Response('', { status: 503 })],
     ['/api/check-today', () => Response.json({})],
+    ['/api/avatars', () => Response.json({})],
     ['/api/tweets', () => Response.json([])],
     ['/mini-ar/models/sailor.glb', () => new Response('<html>fallback</html>')],
   ]) {

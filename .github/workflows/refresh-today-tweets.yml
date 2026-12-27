@@ -4,28 +4,46 @@ on:
   schedule:
     - cron: '0 21-23,0-14 * * *' # JST 6:00〜23:00
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '認証と当日分の読み出しだけを行い、外部取得と更新をしない'
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
   refresh:
     if: github.ref == 'refs/heads/main'
+    environment:
+      name: ohatsui-refresh
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
       - name: Refresh engagement counts
         env:
-          COLLECT_SECRET: ${{ secrets.COLLECT_SECRET }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          OHATSUI_REFRESH_SECRET: ${{ secrets.OHATSUI_REFRESH_SECRET }}
         run: |
           set -euo pipefail
-          test -n "$COLLECT_SECRET"
+          test -n "$OHATSUI_REFRESH_SECRET"
+          url=https://ochoco-portfolio.pages.dev/api/refresh-today
+          if [ "$DRY_RUN" = true ]; then
+            url="$url?dry_run=true"
+          fi
           body=$(mktemp)
           trap 'rm -f "$body"' EXIT
-          code=$(curl -sS --max-time 180 -o "$body" -w '%{http_code}' \
-            -H "Authorization: Bearer $COLLECT_SECRET" \
-            https://ochoco-portfolio.pages.dev/api/refresh-today)
+          code=$(printf 'Authorization: Bearer %s\n' "$OHATSUI_REFRESH_SECRET" | curl -q -sS --max-time 180 -o "$body" -w '%{http_code}' \
+            -H @- \
+            "$url")
           echo "HTTP $code"
           test "$code" = 200
+          if [ "$DRY_RUN" = true ]; then
+            jq -e '.dry_run == true and .updated == []' "$body" >/dev/null 2>&1
+            echo "Dry run passed"
+            exit 0
+          fi
           count=$(jq -se 'if length == 1 and (.[0].updated | type == "array")
             then .[0].updated | length else empty end' "$body" 2>/dev/null) || {
             echo "::error::Invalid refresh response"

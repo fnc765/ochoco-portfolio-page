@@ -64,26 +64,16 @@ particleAnimation/ohatui-db/admin/       # 管理画面
 |---|---|---|
 | `env.DB` | D1 binding | tweets テーブル |
 | `env.IMAGES` | R2 binding | 画像キャッシュ（`images/small/{tweet_id}.jpg`） |
-| `env.COLLECT_SECRET` | Secret (string) | IFTTT Webhook 認証 |
+| env.COLLECT_SECRET | Secret (string) | 管理画面・投稿用ショートカット |
+| env.OHATSUI_CHECK_SECRET | Secret (string) | 当日の登録確認 |
+| env.OHATSUI_REFRESH_SECRET | Secret (string) | 当日の反応数更新 |
+| env.OHATSUI_PRUNE_SECRET | Secret (string) | 候補 ID、サムネイル、候補削除 |
 
-**重要:** D1/R2 バインディングは `wrangler.toml` には書かず、デプロイワークフロー（`.github/workflows/deploy-cloudflare-pages.yml`）が自動設定する。wrangler.toml に書くのはローカル開発用の最小設定。
+D1 と R2 は [本番テンプレート](../../../tools/deploy/wrangler.toml.template) に従い、[配信前に照合](../../../tools/deploy/preflight.mjs) します。
 
-### 3. 認証パターン（COLLECT_SECRET）
+### 3. 認証パターン
 
-`refresh-today.js` 等、定数時間比較を使う:
-
-```js
-async function timingSafeCompare(token, secret) {
-    const enc = new TextEncoder();
-    const [hashA, hashB] = await Promise.all([
-        crypto.subtle.digest('SHA-256', enc.encode(token)),
-        crypto.subtle.digest('SHA-256', enc.encode(secret)),
-    ]);
-    return crypto.subtle.timingSafeEqual(hashA, hashB);
-}
-```
-
-通常の `===` 比較はタイミング攻撃に脆弱。新しい認証ロジックを書く場合はこのパターンを使う。
+[共通の authorize 関数](../../../ohatsui/auth.js) に各処理で許可するロールを指定します。定期処理の鍵は個別の GitHub 環境で管理し、管理鍵へのフォールバックは行いません。[権限のテスト](../../../tools/deploy/auth.test.mjs) も合わせて更新します。
 
 ### 4. レスポンス
 - 成功: `Response.json(data)` （自動で `Content-Type: application/json`）
@@ -167,8 +157,8 @@ curl http://localhost:8788/api/tweets | jq
 # ツイート取得（FixTweet 経由）
 curl 'http://localhost:8788/api/fetch-tweet?url=https://x.com/ochoco0215/status/2033342224906489994' | jq
 
-# 認証付き（COLLECT_SECRET が必要）
-curl -H "Authorization: Bearer $COLLECT_SECRET" http://localhost:8788/api/refresh-today | jq
+# 認証付き（ローカル専用の OHATSUI_REFRESH_SECRET を使用）
+curl -H "Authorization: Bearer $OHATSUI_REFRESH_SECRET" http://localhost:8788/api/refresh-today?dry_run=true | jq
 ```
 
 ### フロントエンド（/admin）の動作確認
@@ -245,7 +235,7 @@ npx http-server particleAnimation/ -p 8080
 
 - [ ] 関連API（`fetch-tweet.js` / `refresh-today.js` / `image/[id].js`）を変更した場合、`ohatsui/test/test-parse-logic.js` も同期更新
 - [ ] D1 スキーマ変更時: `ohatsui/schema.sql` と `ohatsui/migrations/NNN_*.sql` の両方更新
-- [ ] 新しい認証パターンは `timingSafeCompare` を使用（`===` 比較は不可）
+- [ ] 新しい認証パターンは `authorize` を使用（`===` 比較は不可）
 - [ ] 外部 URL を取り扱う場合は `ALLOWED_IMAGE_HOSTS` 等で allowlist 検証
 - [ ] `wrangler pages dev` でローカル動作確認
 - [ ] `ohatsui/test/smoke-fxtwitter.js` を実行してパースエラーなし
