@@ -1,0 +1,10 @@
+[Unit]
+Description=Verified Ohatsui backups every six hours (JST)
+
+[Timer]
+OnCalendar=*-*-* 05,11,17,23:43:00 Asia/Tokyo
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

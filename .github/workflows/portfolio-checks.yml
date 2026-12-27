@@ -31,4 +31,5 @@ jobs:
           python -m pip install --only-binary=:all: pyyaml pillow requests
           python tools/deploy/test_workflows.py
           python tools/ohatsui/test_clock.py
+          python -B tools/ohatsui/backup/test_backup.py
           python -m unittest ohatsui/test/test_prune_posted_candidates.py

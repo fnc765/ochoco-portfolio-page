@@ -36,7 +36,7 @@
 
 ## 問題が起きたら
 
-**公開後の検査でジョブが失敗しても、本番は自動では戻りません。** 新しい配信が切り替わったかを Pages で確認します。必要なら [Pages のロールバック](https://developers.cloudflare.com/pages/configuration/rollbacks/) で直前の正常な本番配信を選び、接続設定と各機能を再確認します。旧ワークフローの再実行は両環境の一括設定を復活させるため避けます。DB や R2 のデータ復元は別作業です。
+**公開後の検査でジョブが失敗しても、本番は自動では戻りません。** 新しい配信が切り替わったかを Pages で確認します。必要なら [Pages のロールバック](https://developers.cloudflare.com/pages/configuration/rollbacks/) で直前の正常な本番配信を選び、接続設定と各機能を再確認します。旧ワークフローの再実行は両環境の一括設定を復活させるため避けます。DB や R2 の復旧には[暗号化バックアップと復元手順](../ohatsui/backup/README.md)を使います。
 
 ## 手元での検査
 
@@ -50,4 +50,4 @@ python3 -B tools/ohatsui/test_clock.py
 python3 -m unittest ohatsui/test/test_prune_posted_candidates.py
 ```
 
-SQLite 検査では、[新規作成用定義](../../ohatsui/schema.sql) と旧定義からの [移行 001](../../ohatsui/migrations/001_add_sonota_type.sql) を比較し、架空の投稿を読み戻します。実際の D1 の移行状況とバックアップは別途確認が必要です。既存 DB の定義・移行履歴と復元手段を確認するまでは、本番で移行を実行しません。
+SQLite 検査では、[新規作成用定義](../../ohatsui/schema.sql) と旧定義からの [移行 001](../../ohatsui/migrations/001_add_sonota_type.sql) を比較し、架空の投稿を読み戻します。本番 D1 と R2 は[別のバックアップ処理](../ohatsui/backup/README.md)で読み出し、ローカルで復元を検証します。既存 DB の定義・移行履歴と復元手段を確認するまでは、本番で移行を実行しません。

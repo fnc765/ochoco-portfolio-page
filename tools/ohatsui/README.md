@@ -10,6 +10,8 @@
 
 PC の起動要求は分の境界から2秒後です。PC が停止中、ネットワークに未接続、GitHub CLI が未認証の場合は [GitHub の予約実行](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) が予備です。予約実行には遅延や欠落があり得ます。
 
+投稿、画像、管理情報は[専用のバックアップタイマー](backup/README.md)で保存します。
+
 ## 取りこぼしと重複の扱い
 
 - PC は起動要求に成功した枠を処理別に記録します。通信失敗時は35秒間隔で最大5回試し、成功済みの処理は送り直しません。スリープ復帰時は直近の対象枠だけを補い、前日の処理は送りません。

@@ -1,0 +1,23 @@
+[Unit]
+Description=Back up the Ohatsui D1 database and R2 bucket and verify a local restore
+StartLimitIntervalSec=2h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+UMask=0077
+RuntimeDirectory=ohatsui-backup
+RuntimeDirectoryMode=0700
+Environment=PATH=%h/.local/lib/ohatsui-backup:%h/.npm-global/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UnsetEnvironment=GH_TOKEN GITHUB_TOKEN CF_API_TOKEN CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY
+ExecStart=/usr/bin/python3 -B -E -s %h/.local/lib/ohatsui-backup/backup.py run
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/ohatsui-backup %h/.config/cloudflare
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=60min
+Restart=on-failure
+RestartSec=10min
