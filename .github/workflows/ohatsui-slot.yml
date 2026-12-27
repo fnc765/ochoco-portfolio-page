@@ -1,0 +1,42 @@
+name: Check Ohatsui time slot
+
+on:
+  workflow_call:
+    inputs:
+      role:
+        type: string
+        required: true
+      scheduled_for:
+        type: string
+        default: ''
+      dry_run:
+        type: boolean
+        default: false
+    outputs:
+      label:
+        value: ${{ jobs.slot.outputs.label }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  slot:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      label: ${{ steps.guard.outputs.label }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/ohatsui
+      - name: Check previous attempts without using any application credentials
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLE: ${{ inputs.role }}
+          SCHEDULED_FOR: ${{ inputs.scheduled_for }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: python3 tools/ohatsui/clock_slots.py

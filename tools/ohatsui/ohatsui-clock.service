@@ -1,0 +1,20 @@
+[Unit]
+Description=Dispatch due Ohatsui workflows on main
+StartLimitIntervalSec=420
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B -E -s %h/.local/lib/ohatsui-clock/dispatch.py
+Environment=GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+UnsetEnvironment=GH_TOKEN GITHUB_TOKEN GH_HOST PYTHONPATH
+StateDirectory=ohatsui-clock
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+Restart=on-failure
+RestartSec=35s
+TimeoutStartSec=100s

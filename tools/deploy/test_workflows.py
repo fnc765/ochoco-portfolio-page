@@ -29,8 +29,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('secrets.', str(workflow('portfolio-checks')))
         for name in ['check-ohatsui-today', 'refresh-today-tweets', 'prune-posted-candidates']:
             config = workflow(name)
-            job, = config['jobs'].values()
-            role, = config['jobs'].keys()
+            role, = config['jobs'].keys() - {'slot'}
+            job = config['jobs'][role]
+            gate = config['jobs']['slot']
+            self.assertEqual(gate['uses'], './.github/workflows/ohatsui-slot.yml')
+            self.assertEqual(gate['permissions'], {'actions': 'read', 'contents': 'read'})
+            self.assertEqual(gate['with']['role'], role)
+            self.assertNotIn('secrets', gate)
+            self.assertEqual(config['concurrency'], {'group': name, 'cancel-in-progress': 'false'})
+            self.assertEqual(job['needs'], 'slot')
+            self.assertIn('needs.slot.outputs.label', job['name'])
+            self.assertIn("needs.slot.outputs.label != ''", job['if'])
+            self.assertIn("github.run_attempt == '1'", job['if'])
+            self.assertEqual(config['on']['workflow_dispatch']['inputs']['scheduled_for']['default'], '')
             key = 'OHATSUI_' + role.upper() + '_SECRET'
             self.assertEqual(job['environment'], {'name': 'ohatsui-' + role, 'deployment': 'false'})
             self.assertEqual(config['on']['workflow_dispatch']['inputs']['dry_run']['type'], 'boolean')
@@ -40,10 +51,16 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(refs, ['$' + '{{ secrets.' + key + ' }}'])
             if role == 'check':
                 self.assertIn('!inputs.dry_run', job['steps'][1]['if'])
-            self.assertEqual(job['if'], "github.ref == 'refs/heads/main'")
+            self.assertIn("github.ref == 'refs/heads/main'", job['if'])
+        gate = workflow('ohatsui-slot')
+        self.assertNotIn('secrets.', str(gate))
+        self.assertNotIn('environment', gate['jobs']['slot'])
+        self.assertEqual(gate['jobs']['slot']['if'], "github.ref == 'refs/heads/main'")
 
     def shell(self, name, body, status=200, step=0, success=True, dry_run=False):
-        (role, job), = workflow(name)['jobs'].items()
+        jobs = workflow(name)['jobs']
+        role, = jobs.keys() - {'slot'}
+        job = jobs[role]
         script = job['steps'][step]['run']
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / 'output'

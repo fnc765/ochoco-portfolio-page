@@ -13,6 +13,8 @@
 
 ## おはついの認証
 
+[起動時刻と重複時の扱い](../ohatsui/README.md)も確認します。
+
 | Pages 本番の secret_text | GitHub Environment | 許可する操作 |
 |---|---|---|
 | COLLECT_SECRET | なし | 管理画面と投稿用ショートカット。投稿、投稿の取得、アバターと候補の管理 |
@@ -44,6 +46,7 @@
 node --test tools/deploy/*.test.mjs
 python3 tools/deploy/test_schema.py
 python3 tools/deploy/test_workflows.py
+python3 -B tools/ohatsui/test_clock.py
 python3 -m unittest ohatsui/test/test_prune_posted_candidates.py
 ```
 

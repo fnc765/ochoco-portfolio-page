@@ -1,0 +1,10 @@
+[Unit]
+Description=Ohatsui hourly refresh, candidate cleanup and daily check (JST)
+
+[Timer]
+OnCalendar=*-*-* 06..23:00,10:02 Asia/Tokyo
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

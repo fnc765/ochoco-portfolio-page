@@ -2,9 +2,15 @@ name: Check Ohatsui Today
 
 on:
   schedule:
-    - cron: '0 2 * * *' # JST 11:00
+    # Backup only. A late tick checks the most recent due slot in JST.
+    - cron: '17 2 * * *'
   workflow_dispatch:
     inputs:
+      scheduled_for:
+        description: 'タイマー用の日本時間（YYYY-MM-DDTHH:mm）。通常の手動実行は空欄'
+        type: string
+        required: false
+        default: ''
       dry_run:
         description: '確認だけ行い、Discord に通知しない'
         type: boolean
@@ -12,9 +18,28 @@ on:
 
 permissions: {}
 
+# Serialize the history check with the actual side effects.
+concurrency:
+  group: check-ohatsui-today
+  cancel-in-progress: false
+
 jobs:
+  slot:
+    uses: ./.github/workflows/ohatsui-slot.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      role: check
+      scheduled_for: ${{ inputs.scheduled_for || '' }}
+      dry_run: ${{ inputs.dry_run || false }}
+
   check:
-    if: github.ref == 'refs/heads/main'
+    name: ${{ needs.slot.outputs.label || 'check (skipped)' }}
+    needs: slot
+    if: >-
+      github.ref == 'refs/heads/main' && needs.slot.outputs.label != '' &&
+      (github.run_attempt == '1' || (github.event_name == 'workflow_dispatch' && inputs.scheduled_for == ''))
     environment:
       name: ohatsui-check
       deployment: false

@@ -2,9 +2,15 @@ name: Refresh Today's Tweets
 
 on:
   schedule:
-    - cron: '0 21-23,0-14 * * *' # JST 6:00〜23:00
+    # Backup only. A late tick checks the most recent due slot in JST.
+    - cron: '17 21-23,0-14 * * *'
   workflow_dispatch:
     inputs:
+      scheduled_for:
+        description: 'タイマー用の日本時間（YYYY-MM-DDTHH:mm）。通常の手動実行は空欄'
+        type: string
+        required: false
+        default: ''
       dry_run:
         description: '認証と当日分の読み出しだけを行い、外部取得と更新をしない'
         type: boolean
@@ -12,9 +18,28 @@ on:
 
 permissions: {}
 
+# Serialize the history check with the actual side effects.
+concurrency:
+  group: refresh-today-tweets
+  cancel-in-progress: false
+
 jobs:
+  slot:
+    uses: ./.github/workflows/ohatsui-slot.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      role: refresh
+      scheduled_for: ${{ inputs.scheduled_for || '' }}
+      dry_run: ${{ inputs.dry_run || false }}
+
   refresh:
-    if: github.ref == 'refs/heads/main'
+    name: ${{ needs.slot.outputs.label || 'refresh (skipped)' }}
+    needs: slot
+    if: >-
+      github.ref == 'refs/heads/main' && needs.slot.outputs.label != '' &&
+      (github.run_attempt == '1' || (github.event_name == 'workflow_dispatch' && inputs.scheduled_for == ''))
     environment:
       name: ohatsui-refresh
       deployment: false

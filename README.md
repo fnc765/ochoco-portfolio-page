@@ -91,9 +91,9 @@ ochoco-portfolio-page/
 
 ---
 
-## 自動更新（GitHub Actions Cron）
+## 定期処理（GitHub Actions）
 
-[管理用と各定期処理の認証設定](tools/deploy/README.md#おはついの認証)を分けています。フロントエンドの自動更新に加え、サーバー側で確実にデータを更新するための cron ジョブがあります。
+[ユーザータイマーと予備の予約実行](tools/ohatsui/README.md)で、反応数の更新、候補整理、毎日11時の未登録確認を起動します。[管理用と各定期処理の認証設定](tools/deploy/README.md#おはついの認証)を分けています。
 
 - **スケジュール**: JST 6:00〜23:00 の毎時00分（UTC 21:00〜14:00）
 - **実行内容**: `GET /api/refresh-today` を呼び出し、いいね数・RT数を更新
@@ -101,7 +101,7 @@ ochoco-portfolio-page/
 
 ### 投稿済みの未投稿候補を外す（`prune-posted-candidates.yml`）
 
-管理画面の未投稿候補のうち、すでに投稿した画像を R2 から外します。PC の `sync_candidates.py` も同じ掃除をしますが、こちらは PC が止まっていても動きます。
+管理画面の未投稿候補のうち、すでに投稿した画像を R2 から外します。PC の `sync_candidates.py` も同じ掃除をしますが、こちらは PC 停止時も GitHub 側の予備が起動します。予備の実行は遅れることがあります。
 
 - **スケジュール**: JST 6:10〜23:10 の毎時10分
 - **実行内容**: `ohatsui/collector/prune_posted_candidates.py` が直近 30 件の投稿画像と候補のサムネイルを照合し、同じ画像の候補を `DELETE /api/candidates/:id` で外す
