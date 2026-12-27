@@ -137,6 +137,47 @@ test('on a tilted card a nearby palm attracts the feet along the print and relea
   }
 })
 
+test('eyes lead the neck on all outfits and settle back towards the camera', async () => {
+  for (const { id } of outfits) {
+    const { actor } = await rig(id)
+    const tick = (target, reduced = false) => actor.update(0, 1 / 30, target, reduced, 16, -24)
+    const right = { x: 0.41, y: 0.45 }
+    tick(right)
+    assert.ok(actor.gaze.x > 0.45 && actor.gaze.y < -0.35)
+    assert.ok(actor.look.x < right.x * 0.25)
+    for (let i = 0; i < 24; i++) tick(right)
+    assert.ok(actor.look.x > 0.4 && actor.gaze.x > 0.7)
+    tick(null)
+    assert.ok(actor.gaze.x > 0 && actor.gaze.x < 0.7)
+    for (let i = 0; i < 30; i++) tick(null)
+    assert.ok(actor.gaze.x < -0.4 && actor.gaze.y > 0.3)
+    actor.resetGaze()
+    assert.equal(actor.gaze.length(), 0)
+    for (let i = 0; i < 30; i++) tick({ x: -3, y: 5 }, true)
+    assert.ok(actor.gaze.x >= -0.35 && actor.gaze.y <= 0.35)
+  }
+})
+
+test('only a lingering fingertip softens the face, preserving blinks and the resting expression', async () => {
+  const { actor } = await rig('sailor')
+  const { morphTargetDictionary: keys, morphTargetInfluences: weights } = actor.mesh
+  const tip = { x: -0.14, y: 0.68 }
+  const hold = (target, frames) => {
+    for (let i = 0; i < frames; i++) actor.update(0, 1 / 30, target, false)
+  }
+  hold({ ...tip, palm: true }, 40)
+  hold(tip, 7)
+  assert.equal(weights[keys.Expr_13_Smile], 0)
+  hold(tip, 30)
+  assert.ok(weights[keys.Expr_13_Smile] > 0.95)
+  actor.update(3.155, 1 / 30, tip, false)
+  assert.equal(weights[keys.Blink], 1)
+  assert.ok(weights[keys.Expr_13_Smile] < 0.001)
+  hold(null, 40)
+  assert.ok(weights[keys.Eyes_Jito] > 0.749 && weights[keys.Mouth_Fangs] > 0.999)
+  assert.ok(actor.gaze.length() < 0.001)
+})
+
 test('the head follows a side glance and releases it smoothly', async () => {
   const { actor } = await rig('sailor')
   const tick = (angle) => actor.update(0, 0.05, null, false, 10, angle)
@@ -170,6 +211,7 @@ test('summoning lands on the card, notices the viewer, waves and settles on ever
         assert.ok(at('Hips').y < actor.base.y - 0.02)
         for (const leg of ['LeftFoot', 'RightFoot']) assert.ok(Math.abs(at(leg).y - 0.055) < 0.001)
         assert.equal(actor.glance, 0)
+        assert.equal(actor.gaze.length(), 0)
       }
       if (frame === 36) assert.equal(weights[keys.Expr_12_Oops], 1)
       if (frame === 55) {

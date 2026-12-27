@@ -17,6 +17,7 @@ import { drawCircle, drawShadow } from './effects.js'
 import { fingerOnCard } from './spatial.js'
 import { choreography } from './motions.js'
 import { Pose } from './pose.js'
+import { attachEyes, eyeLayer } from './eyes.js'
 
 export { outfits } from './outfits.js'
 
@@ -99,7 +100,9 @@ export class Stage {
     // Compute normals from the final deformed mesh, including facial morphs.
     const original = actor.mesh.material
     const mat = new MeshBasicMaterial({ map: original.map })
+    this.eyes ??= eyeLayer(original.map.image)
     mat.onBeforeCompile = (shader) => {
+      attachEyes(shader, this.eyes, actor.gaze)
       const varying = 'varying vec3 viewPosition;\n'
       shader.vertexShader =
         varying +

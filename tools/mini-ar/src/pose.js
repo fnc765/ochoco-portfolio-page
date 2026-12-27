@@ -1,5 +1,5 @@
 import { reachFor, placeFoot } from './reach.js'
-import { Euler, Quaternion, Vector3, MathUtils } from 'three'
+import { Euler, Quaternion, Vector2, Vector3, MathUtils } from 'three'
 
 const rad = MathUtils.degToRad
 const clamp = MathUtils.clamp
@@ -39,9 +39,19 @@ export class Pose {
     this.side = 1
     this.aim = new Vector3()
     this.look = new Vector3()
+    this.gaze = new Vector2()
+    this.resetGaze()
     this.spawn = -10
-    this.glance = 0
-    this.liftHead = 0
+  }
+
+  resetGaze() {
+    this.look.set(0, 0.7, 0)
+    this.gaze.set(0, 0)
+    this.glance = this.liftHead = this.closeTime = this.shy = 0
+  }
+
+  get nearCheek() {
+    return this.closeTime > 0.33
   }
 
   react(action, time, side = 1) {
@@ -75,9 +85,35 @@ export class Pose {
     const sway = sin(t * 1.7) * (reduced ? 0 : 1)
     const side = this.side
     // Units are fractions of the avatar height, measured from its feet.
-    this.aim.set(target?.x ?? 0, target?.y ?? 0.63, target ? 1 - blend * 0.86 : 0)
-    this.look.lerp(this.aim, 1 - Math.exp(-dt * 12))
+    this.aim.set(
+      clamp(target?.x ?? 0, -0.7, 0.7),
+      clamp(target?.y ?? 0.7, 0.2, 1.2),
+      target ? cameraWeight : 0,
+    )
+    this.look.lerp(this.aim, 1 - Math.exp(-dt * 6.5))
     const { x, y, z: focus } = this.look
+    // The pupils lead the neck, then relax as the head catches up.
+    const turn = focus * clamp(x * 43, -24, 24) + this.glance * (1 - focus)
+    const pitch = liftHead * (1 - 0.6 * focus) + focus * clamp((y - 0.7) * 26, -11, 12)
+    const gaze = (value, head) =>
+      clamp(clamp(value, -1, 1) * cameraWeight - head * 0.26, -1, 1) * (reduced ? 0.35 : 1)
+    const speed = target ? 23 : 8
+    this.gaze.x = MathUtils.damp(
+      this.gaze.x,
+      gaze(target ? target.x / 0.36 : eyeTurn / 32, turn / 24),
+      speed,
+      dt,
+    )
+    this.gaze.y = MathUtils.damp(
+      this.gaze.y,
+      gaze(target ? (target.y - 0.7) / 0.31 : eyeLift / 26, pitch / 21),
+      speed,
+      dt,
+    )
+    const close = target && !target.palm && Math.hypot(target.x, target.y - 0.7) < 0.19
+    this.closeTime = close ? this.closeTime + dt : 0
+    this.shy = MathUtils.damp(this.shy, this.nearCheek ? 1 : 0, 6, dt)
+    const shy = this.shy * (1 - blend) * motion
     const lean = clamp(x * 10, -7, 7) * focus + poke * side * 5
     const lift = 0.125 * hop + 0.052 * appear - 0.013 * crouch
     this.hips.position.copy(this.base)
@@ -94,16 +130,16 @@ export class Pose {
       -lean * 0.2 + add('lean') * 0.45,
     )
     b.Head(
-      2 +
-        add('pitch') -
-        stride * 6 -
-        liftHead * (1 - 0.6 * focus) +
-        1.8 * bob +
-        pet * 8 +
-        focus * clamp((0.7 - y) * 26, -12, 11) -
-        7 * wink,
-      sway * 4 + focus * clamp(x * 43, -24, 24) + this.glance * (1 - focus) + add('yaw'),
-      add('roll') + sway * 3 + 12 * wave + 11 * wink - 10 * peace - 9 * poke * side + pet * sin(age * 8) * 8,
+      2 + add('pitch') - stride * 6 - pitch + 1.8 * bob + pet * 8 + shy * 6 - 7 * wink,
+      sway * 4 + turn + add('yaw'),
+      add('roll') +
+        sway * 3 +
+        12 * wave +
+        11 * wink -
+        10 * peace -
+        9 * poke * side +
+        pet * sin(age * 8) * 8 +
+        shy * 10,
     )
     for (const [name, label, sign] of [
       ['Left', 'L', 1],
@@ -191,7 +227,9 @@ export class Pose {
     }
     const rest = (1 - weight) * (1 - blend)
     values[keys.Blink] = blink * rest
-    values[keys.Eyes_Jito] = 0.75 * rest * (1 - blink)
-    values[keys.Mouth_Fangs] = rest
+    const blush = rest * (1 - blink) * ease(this.shy)
+    values[keys.Expr_13_Smile] += blush
+    values[keys.Eyes_Jito] = 0.75 * (rest * (1 - blink) - blush)
+    values[keys.Mouth_Fangs] = rest - blush
   }
 }

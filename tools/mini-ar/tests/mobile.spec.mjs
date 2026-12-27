@@ -159,6 +159,38 @@ test('real video, frame detection, loss, free placement, capture and stream clea
   expect(errors).toEqual([])
 })
 
+test('preview gaze follows a held pointer, releases without a tap and still accepts quick taps', async ({
+  page,
+}) => {
+  await local(page)
+  const body = page.locator('body')
+  await expect(body).toHaveAttribute('data-action', '')
+  // Read the uniform submitted to WebGL, without adding test state to the page.
+  const gazeX = () =>
+    page.locator('#model').evaluate((canvas) => {
+      const gl = canvas.getContext('webgl2')
+      const program = gl.getParameter(gl.CURRENT_PROGRAM)
+      return gl.getUniform(program, gl.getUniformLocation(program, 'gaze'))[0]
+    })
+  const heart = (x) =>
+    page
+      .locator('#effects')
+      .evaluate((canvas, x) => canvas.getContext('2d').getImageData(x, 265, 1, 1).data[3], x)
+  await page.mouse.move(48, 265)
+  await expect.poll(gazeX).toBeLessThan(-0.4)
+  await page.mouse.down()
+  await expect.poll(() => heart(48)).toBeGreaterThan(200)
+  await page.mouse.move(340, 265)
+  await expect.poll(gazeX).toBeGreaterThan(0.4)
+  await expect.poll(() => heart(340)).toBeGreaterThan(200)
+  await page.mouse.up()
+  await expect.poll(() => heart(340)).toBe(0)
+  await expect.poll(async () => Math.abs(await gazeX())).toBeLessThan(0.02)
+  await expect(body).toHaveAttribute('data-action', '')
+  await page.touchscreen.tap(195, 300)
+  await expect(body).toHaveAttribute('data-action', /wink|poke|pet/)
+})
+
 test('summon can be replayed, interrupted and kept separate from outfit changes', async ({ page }) => {
   const body = page.locator('body')
   await local(page)

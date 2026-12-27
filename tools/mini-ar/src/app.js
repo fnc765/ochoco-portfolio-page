@@ -24,6 +24,7 @@ let mode = 'preview',
 let hands = false,
   tip = null,
   lastPoke = 0,
+  hover = null,
   touch = null
 let zoom = 1,
   free = null,
@@ -89,6 +90,7 @@ function appear(kind = 'change') {
   Object.assign(pos, placement())
   effects.bursts.length = 0
   if (!stage.actor) return
+  stage.actor.resetGaze()
   stage.actor.spawn = kind === 'change' ? time : -Infinity
   if (kind === 'summon') {
     $('snap').disabled = true
@@ -161,29 +163,32 @@ function updatePlay(t, dt) {
   if (medley && age >= moves[actor.action].duration) {
     play(dances[(dances.indexOf(actor.action) + 1) % dances.length], 1, 'cycle')
   }
-  if (tip || touch || medley || !canInteract()) nextIdle = Math.max(nextIdle, t + 7)
+  if (hover && t > hover.until) hover = null
+  const interactive = canInteract()
+  if (tip || touch || hover || medley || !interactive) nextIdle = Math.max(nextIdle, t + 7)
   if (t > nextIdle && !reduced.matches) {
     play(calmMoves[idleIndex++ % calmMoves.length], 1, 'idle')
   }
   const requested = actor.action === 'come' && age < 2.36
   const inFlight = actor.action === 'summon' && !reduced.matches && age < landing
-  const available = !inFlight && !medley && t >= manualUntil && canInteract() && !touch
+  const available = !inFlight && !medley && t >= manualUntil && interactive && !touch
   const point = available ? towardsHand(pos, tip, w, h) : null
   const reached = visit.update(t, dt, pos, point, requested, reduced.matches)
   avatar = visit.placement(pos, w)
   const visiting = String(visit.offset.length() > 0.018)
   if (body.dataset.visiting !== visiting) body.dataset.visiting = visiting
-  const focus = touch || (!inFlight && (point && tip?.sign !== 'point' ? point : tip))
+  const focus = interactive && !inFlight && (touch || hover || (tip?.sign === 'point' ? tip : point))
   const local = focus ? avatarPoint(focus.x, focus.y, avatar, stage.angle + visit.heading) : null
   if (reached && tip?.sign !== 'point') {
     play(['hug', 'five', 'clap'][arrival++ % 3], Math.sign(local.x) || 1, 'hand')
   }
-  if (local && point && tip.sign !== 'point') local.palm = true
+  if (local && focus === point && tip.sign !== 'point') local.palm = true
   if (
     available &&
     local &&
     tip?.sign === 'point' &&
     t - lastPoke >= 1.25 &&
+    !(actor.action === 'poke' && actor.nearCheek) &&
     (local.distance ?? Math.abs(local.x)) < 0.44 &&
     local.y > 0.27 &&
     local.y < 1.02
@@ -261,7 +266,7 @@ function setMode(next) {
   $('status').textContent =
     next === 'marker' ? findCard : next === 'waiting' ? 'カメラの許可を待っています…' : ''
   $('say').hidden = true
-  marker = detected = free = tip = touch = null
+  marker = detected = free = tip = touch = hover = null
   lostAt = -Infinity
   resetPlay()
   updateBar()
@@ -393,7 +398,7 @@ function draw(now) {
   effects.draw(
     t,
     base,
-    tip?.sign === 'point' ? tip : null,
+    touch || (tip?.sign === 'point' ? tip : null),
     mode === 'preview',
     reduced.matches,
     actual,
@@ -515,17 +520,25 @@ function wireControls() {
 
 function wireGestures() {
   const points = new Map()
-  let drag, baseDistance, initialZoom
+  let drag, baseDistance, initialZoom, hold
   function distance() {
     const [a, b] = [...points.values()]
     return Math.hypot(a.x - b.x, a.y - b.y)
   }
+  view.oncontextmenu = (e) => e.preventDefault()
+  view.onpointerleave = () => (hover = null)
   view.onpointerdown = (e) => {
     if (!pos.size) return
+    clearTimeout(hold)
+    hover = null
     view.setPointerCapture(e.pointerId)
     points.set(e.pointerId, { x: e.clientX, y: e.clientY })
     if (points.size === 1) {
       drag = { x: e.clientX, y: e.clientY, start: stage.angle, moved: false }
+      // A drag rotates as before. Hold still first to guide her gaze.
+      hold = setTimeout(() => {
+        if (canInteract()) touch = points.get(e.pointerId)
+      }, 260)
     } else {
       drag = touch = null
       baseDistance = Math.max(10, distance())
@@ -533,20 +546,28 @@ function wireGestures() {
     }
   }
   view.onpointermove = (e) => {
-    if (!points.has(e.pointerId)) return
     const p = { x: e.clientX, y: e.clientY }
+    if (!points.has(e.pointerId)) {
+      if (!points.size && mode === 'preview' && e.pointerType === 'mouse' && !e.buttons)
+        hover = { ...p, until: seconds() + 2.5 }
+      return
+    }
     points.set(e.pointerId, p)
     if (points.size === 2) {
       zoom = clamp((initialZoom * distance()) / baseDistance, 0.45, mode === 'preview' ? 1.25 : 1.7)
-    } else if (drag) {
+    } else if (touch) {
       touch = p
+    } else if (drag) {
       const dx = p.x - drag.x
-      if (Math.hypot(dx, p.y - drag.y) > 6) drag.moved = true
+      if (Math.hypot(dx, p.y - drag.y) > 6) {
+        clearTimeout(hold)
+        drag.moved = true
+      }
       if (drag.moved) stage.angle = drag.start + dx * 0.014
     }
   }
   view.onpointerup = (e) => {
-    if (drag && !drag.moved && pos.size) {
+    if (drag && !drag.moved && !touch && pos.size) {
       const p = avatarPoint(e.clientX, e.clientY, avatar, stage.angle + visit.heading)
       const halfWidth = p.y > 0.55 ? 0.25 : p.y > 0.28 ? 0.27 : 0.14
       if (mode === 'free' && (Math.abs(p.x) > halfWidth || p.y < 0 || p.y > 1)) {
@@ -559,7 +580,8 @@ function wireGestures() {
     end(e)
   }
   function end(e) {
-    points.delete(e.pointerId)
+    if (!points.delete(e.pointerId)) return
+    clearTimeout(hold)
     touch = drag = null
   }
   view.onpointercancel = view.onlostpointercapture = end
