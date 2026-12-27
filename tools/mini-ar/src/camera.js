@@ -1,10 +1,5 @@
-// The same cover crop is used by the video, marker detector, fingertip and photo.
-export function cover(sw, sh, width, height) {
-  const factor = Math.max(width / sw, height / sh)
-  const w = width / factor,
-    h = height / factor
-  return [(sw - w) / 2, (sh - h) / 2, w, h]
-}
+import { cover, samplePlan, readPixels } from './sampling.js'
+export { cover, detailRegion } from './sampling.js'
 
 export function drawVideo(ctx, video, ratio) {
   const { width, height } = ctx.canvas
@@ -20,9 +15,9 @@ class Detector {
     this.fail = fail
     this.next = Infinity
     this.name = name
-    const canvas = document.createElement('canvas')
-    this.ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: false })
+    this.buffers = {}
     this.detailAt = 0
+    this.slowFrames = 0
     // The hand worker also has to fetch its model and WASM on a cold start.
     this.timeout = setTimeout(() => this.abort(), name === 'hand' ? 100000 : 30000)
     try {
@@ -34,8 +29,33 @@ class Detector {
         if (data.error) return this.abort()
         clearTimeout(this.timeout)
         this.busy = false
-        if (data.ready) this.next = 0
-        else this.warmedUp = true
+        if (data.usePixels) {
+          this.frames = false
+          this.next = 0
+          return
+        }
+        if (data.ready) {
+          this.frames = data.frames && typeof VideoFrame === 'function'
+          this.next = 0
+        } else {
+          // Some GPUs serialize video transfers behind rendering. A small
+          // pixel buffer wins there. Ignore the one-time model warmup.
+          const end = performance.now()
+          const elapsed = end - data.time
+          const hand = this.name === 'hand'
+          if (this.frames && this.warmedUp) {
+            const slow = elapsed > (hand ? 160 : 65)
+            this.slowFrames = slow ? this.slowFrames + 1 : 0
+            if (this.slowFrames >= 2) this.frames = false
+          }
+          if (hand) {
+            this.idle = !data.tip
+            // Leave time for camera updates on CPU-bound devices.
+            const rest = Math.min(260, elapsed * (this.idle ? 1 : 0.5))
+            this.next = Math.max(this.next, end + rest)
+          }
+          this.warmedUp = true
+        }
         // The lock owns the target, including across missed frames.
         const anchor = this.receive(data)
         if (this.name === 'marker') {
@@ -68,30 +88,24 @@ class Detector {
 
   send(video, now, ratio) {
     if (this.busy || now < this.next || this.closed) return
-    const { canvas } = this.ctx
-    const length = 480
-    const width = 2 * Math.round((length * Math.min(1, ratio)) / 2)
-    const height = 2 * Math.round((length * Math.min(1, 1 / ratio)) / 2)
-    // A locked frame is cheap to track even at native resolution.
-    // Reserve the lower rate for a full QR search or recovery.
-    const anchor = this.anchor
-    const fine =
-      anchor &&
-      (this.frameMiss ||
-        anchor.kind === 'qr' ||
-        anchor.size * width < 145 ||
-        !anchor.oriented ||
-        (anchor.printed && !anchor.confirmed))
-    this.next = now + (this.name === 'hand' ? 75 : this.frameMiss || anchor?.kind === 'qr' ? 96 : 56)
+    const plan = samplePlan(
+      this.name,
+      video.videoWidth,
+      video.videoHeight,
+      ratio,
+      this.anchor,
+      this.frameMiss,
+      now >= this.detailAt,
+    )
+    if (plan.detail) this.detailAt = now + 230
+    // Don't spend the whole CPU budget looking for an absent hand.
+    const recovering = this.frameMiss || this.anchor?.kind === 'qr'
+    const interval = this.name === 'hand' ? (this.idle ? 150 : 72) : plan.cropOnly ? 22 : recovering ? 96 : 56
+    this.next = now + interval
     this.busy = true
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width
-      canvas.height = height
-    }
     try {
-      drawVideo(this.ctx, video, ratio)
-      const image = this.ctx.getImageData(0, 0, width, height)
       if (this.hand) {
+        const { image } = readPixels(this.buffers, video, plan)
         // When workers lack WebGL, leave at least two inference durations
         // free between calls so camera animation and touches stay responsive.
         const start = performance.now()
@@ -102,17 +116,25 @@ class Detector {
         this.receive({ tip, time: now })
         return
       }
-      const transfer = [image.data.buffer]
-      let detail
-      if (this.name === 'marker' && (fine || (!anchor && now >= this.detailAt))) {
-        this.detailAt = now + (fine ? 96 : 230)
-        this.detail ??= document
-          .createElement('canvas')
-          .getContext('2d', { willReadFrequently: true, alpha: false })
-        detail = sampleDetail(this.detail, video, ratio, anchor)
-        transfer.push(detail.image.data.buffer)
+      // Pass a reference to the camera frame instead of forcing a synchronous
+      // GPU readback on the UI thread. Older WebKit still accepts ImageData.
+      if (this.frames) {
+        let frame
+        try {
+          frame = new VideoFrame(video)
+          this.worker.postMessage({ frame, plan, time: now }, [frame])
+        } catch {
+          frame?.close()
+          this.frames = false
+        }
       }
-      this.worker.postMessage({ image, time: now, detail, anchor }, transfer)
+      if (!this.frames) {
+        const data = readPixels(this.buffers, video, plan)
+        const transfer = []
+        if (data.image.data) transfer.push(data.image.data.buffer)
+        if (data.detail) transfer.push(data.detail.image.data.buffer)
+        this.worker.postMessage({ ...data, time: now }, transfer)
+      }
       // MediaPipe allocates and compiles on its first video frame, even
       // after it reports the model ready. Don't abandon slow cold starts.
       const cold = this.name === 'hand' && !this.warmedUp
@@ -137,45 +159,8 @@ class Detector {
     } catch {
       /* The GPU context may already be gone. */
     }
-    this.ctx.canvas.width = 1
-    if (this.detail) this.detail.canvas.width = 1
+    for (const ctx of Object.values(this.buffers)) ctx.canvas.width = 1
   }
-}
-
-// A small printed marker needs more pixels than the downscaled overview.
-// Crop the native video at the finder, then follow the last successful center.
-export function detailRegion(sw, sh, ratio, last) {
-  const [left, top, width, height] = cover(sw, sh, ratio, 1)
-  const edge = Math.min(
-    width,
-    height,
-    Math.round(
-      Math.max(220, Math.min(width, height) * (last ? 0.36 : 0.64), (last?.size ?? 0) * width * 1.65),
-    ),
-  )
-  // Align the crop to actual camera pixels. Subpixel resampling smears
-  // nearby modules when a printed QR is only about two pixels per module.
-  const offset = (start, length, center = 0.5) =>
-    Math.min(length - edge, Math.max(0, Math.floor(start + length * center - edge / 2) - start))
-  const x = offset(left, width, last?.x)
-  const y = offset(top, height, last?.y)
-  return {
-    source: [left + x, top + y, edge, edge],
-    edge: Math.round(Math.min(edge, 480)),
-    x: x / width,
-    y: y / height,
-    w: edge / width,
-    h: edge / height,
-  }
-}
-
-function sampleDetail(ctx, video, ratio, last) {
-  const { source, edge, ...region } = detailRegion(video.videoWidth, video.videoHeight, ratio, last)
-  if (ctx.canvas.width !== edge || ctx.canvas.height !== edge) {
-    ctx.canvas.width = ctx.canvas.height = edge
-  }
-  ctx.drawImage(video, ...source, 0, 0, edge, edge)
-  return { ...region, image: ctx.getImageData(0, 0, edge, edge) }
 }
 
 export class Camera {
@@ -212,6 +197,15 @@ export class Camera {
       await this.video.play()
       if (id !== this.ticket) return false
       this.active = true
+      if (this.video.requestVideoFrameCallback) {
+        const presented = (_, metadata) => {
+          if (id !== this.ticket) return
+          this.presented = metadata.presentedFrames
+          this.fresh = true
+          this.videoCallback = this.video.requestVideoFrameCallback(presented)
+        }
+        this.videoCallback = this.video.requestVideoFrameCallback(presented)
+      }
       return true
     } catch (error) {
       if (id === this.ticket) {
@@ -243,16 +237,28 @@ export class Camera {
   }
 
   tick(now, ratio) {
-    if (!this.active || this.video.readyState < 2 || this.time === this.video.currentTime) return
+    if (!this.active || this.video.readyState < 2) return
+    // currentTime can advance on every display refresh with no new pixels.
+    if (!this.fresh) {
+      if (this.time === this.video.currentTime) return
+      if (this.videoCallback != null && now - this.sampledAt < 180) return
+    }
+    this.fresh = false
+    this.sampledAt = now
     this.time = this.video.currentTime
     this.marker?.send(this.video, now, ratio)
-    this.hand?.send(this.video, now, ratio)
+    if (!this.marker || this.marker.anchor) this.hand?.send(this.video, now, ratio)
   }
 
   stop() {
     this.ticket++
     this.active = false
     this.time = -1
+    this.fresh = false
+    this.sampledAt = -Infinity
+    this.presented = null
+    if (this.videoCallback != null) this.video.cancelVideoFrameCallback?.(this.videoCallback)
+    this.videoCallback = null
     this.video.srcObject?.getTracks().forEach((track) => track.stop())
     this.video.srcObject = null
     this.track('marker', false)

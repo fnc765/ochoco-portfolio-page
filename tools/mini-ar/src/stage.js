@@ -204,15 +204,21 @@ export function avatarPoint(x, y, pose, yaw = 0) {
 }
 
 export function follow(position, goal, dt) {
-  const alpha = 1 - Math.exp(-dt * 16)
   if (goal.card) {
     const card = position.card
     if (!card) {
       Object.assign(position, goal)
       return
     }
+    // Keep subpixel jitter quiet, but follow a moving card within a camera
+    // frame. Scale the threshold by the projected size, not device pixels.
+    const travel = Math.hypot(position.x - goal.x, position.y - goal.y) / goal.size
+    const depth = Math.abs(goal.size - position.size) / goal.size
+    const motion = MathUtils.smoothstep(Math.max(travel, depth), 0.008, 0.085)
+    const turn = MathUtils.smoothstep(card.rotation.angleTo(goal.card.rotation), 0.045, 0.24)
+    const alpha = 1 - Math.exp(-dt * (16 + 48 * motion))
     card.origin.lerp(goal.card.origin, alpha)
-    card.rotation.slerp(goal.card.rotation, alpha)
+    card.rotation.slerp(goal.card.rotation, 1 - Math.exp(-dt * (16 + 34 * turn)))
     card.height = MathUtils.lerp(card.height, goal.card.height, alpha)
     card.focal = goal.card.focal
     const k = card.focal / -card.origin.z
@@ -221,6 +227,7 @@ export function follow(position, goal, dt) {
     position.size = card.height * k
     return
   }
+  const alpha = 1 - Math.exp(-dt * 16)
   position.card = null
   for (const k of ['x', 'y', 'size']) position[k] = MathUtils.lerp(position[k], goal[k], alpha)
 }

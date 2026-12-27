@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createDetector, createScanner, detectDetail } from '../src/marker.js'
 import { CardLock, nearAvatar } from '../src/tracking.js'
 import { cover, detailRegion } from '../src/camera.js'
+import { readPixels, samplePlan } from '../src/sampling.js'
 
 import { code, cardCode } from './qr.mjs'
 
@@ -105,6 +106,61 @@ test('tracking tolerates slow frames, transient occlusion and a single stray det
 test('portrait and landscape matches the object-fit cover crop', () => {
   assert.deepEqual(cover(1280, 720, 360, 720), [460, 0, 360, 720])
   assert.deepEqual(cover(720, 1280, 1440, 720), [0, 460, 720, 360])
+})
+
+test('a confirmed frame needs just one bounded read, with full recovery on a miss', () => {
+  const marker = { ...createScanner()({ image: frame() }), printed: true, confirmed: true }
+  const plan = (anchor, miss = false) => samplePlan('marker', 720, 1440, 0.5, anchor, miss, true)
+  const locked = plan(marker)
+  assert.equal(locked.cropOnly, true)
+  assert.equal(locked.detail.edge, 256)
+  let reads = 0
+  const ctx = {
+    canvas: {},
+    drawImage() {},
+    getImageData(x, y, width, height) {
+      reads++
+      return { width, height }
+    },
+  }
+  const buffers = { overview: ctx, detail: ctx }
+  const sample = readPixels(buffers, {}, locked)
+  assert.equal(reads, 1)
+  assert.deepEqual(sample.detail.image, { width: 256, height: 256 })
+  assert.deepEqual(sample.image, { width: 240, height: 480 })
+  for (const recovery of [
+    plan(marker, true),
+    plan({ ...marker, confirmed: false }),
+    plan({ ...marker, kind: 'qr' }),
+  ]) {
+    reads = 0
+    readPixels(buffers, {}, recovery)
+    assert.equal(reads, 2)
+    assert.ok(recovery.detail.edge > 256)
+  }
+})
+
+test('tracking follows motion and rotation without an overview and rejects a lost frame', () => {
+  const scan = createScanner()
+  let anchor = scan({ image: frame() })
+  function track(options) {
+    return scan({
+      image: { width: 280, height: 390 },
+      detail: { x: 0, y: 0, w: 1, h: 1, image: frame(options) },
+      cropOnly: true,
+      anchor,
+    })
+  }
+  for (let i = 1; i <= 18; i++) {
+    const center = 140 + 30 * Math.sin(i * 0.3)
+    anchor = track({ center, angle: i * 0.05, depth: 1 - i / 60 })
+    assert.equal(anchor?.kind, 'frame')
+    assert.ok(Math.abs(anchor.x * 280 - center) < 2)
+    assert.ok(Math.abs(anchor.y * 390 - 245) < 2)
+  }
+  for (const type of ['square', 'empty', 'icon']) assert.equal(track({ type }), null)
+  assert.equal(track({ center: 2 }), null)
+  assert.equal(scan({ image: frame(), anchor })?.kind, 'frame')
 })
 
 test('small QR crop at native resolution maps to the correct on-screen point', () => {

@@ -1,0 +1,87 @@
+// The same cover crop is used by the video, marker detector, fingertip and photo.
+export function cover(sw, sh, width, height) {
+  const factor = Math.max(width / sw, height / sh)
+  const w = width / factor,
+    h = height / factor
+  return [(sw - w) / 2, (sh - h) / 2, w, h]
+}
+
+// A small printed marker needs more pixels than the downscaled overview.
+// Crop the native video at the finder, then follow the last successful center.
+export function detailRegion(sw, sh, ratio, last) {
+  const [left, top, width, height] = cover(sw, sh, ratio, 1)
+  const edge = Math.min(
+    width,
+    height,
+    Math.round(
+      Math.max(220, Math.min(width, height) * (last ? 0.36 : 0.64), (last?.size ?? 0) * width * 1.65),
+    ),
+  )
+  // Align the crop to actual camera pixels. Subpixel resampling smears
+  // nearby modules when a printed QR is only about two pixels per module.
+  const offset = (start, length, center = 0.5) =>
+    Math.min(length - edge, Math.max(0, Math.floor(start + length * center - edge / 2) - start))
+  const x = offset(left, width, last?.x)
+  const y = offset(top, height, last?.y)
+  return {
+    source: [left + x, top + y, edge, edge],
+    edge: Math.round(Math.min(edge, 480)),
+    x: x / width,
+    y: y / height,
+    w: edge / width,
+    h: edge / height,
+  }
+}
+
+// Keep the overview for acquisition and recovery. Once the outside border
+// is locked, a single square around the last detection is sufficient.
+export function samplePlan(name, sw, sh, ratio, anchor, miss, search) {
+  const length = name === 'hand' ? 384 : 480
+  const width = 2 * Math.round((length * Math.min(1, ratio)) / 2)
+  const height = 2 * Math.round((length * Math.min(1, 1 / ratio)) / 2)
+  const cropOnly =
+    name === 'marker' && anchor?.kind === 'frame' && !miss && (!anchor.printed || anchor.confirmed)
+  const detail = name === 'marker' && (anchor || search) ? detailRegion(sw, sh, ratio, anchor) : null
+  // Avoid reallocating the canvas on every slight change in distance.
+  if (cropOnly) detail.edge = Math.min(256, detail.edge)
+  return { width, height, source: cover(sw, sh, ratio, 1), cropOnly, detail, anchor }
+}
+
+export function readPixels(buffers, video, plan) {
+  const { width, height, source, cropOnly, detail, anchor } = plan
+  function read(key, bounds, w, h) {
+    if (!buffers[key]) {
+      const canvas =
+        typeof document === 'undefined' ? new OffscreenCanvas(w, h) : document.createElement('canvas')
+      buffers[key] = canvas.getContext('2d', { willReadFrequently: true, alpha: false })
+    }
+    const ctx = buffers[key]
+    if (ctx.canvas.width !== w) ctx.canvas.width = w
+    if (ctx.canvas.height !== h) ctx.canvas.height = h
+    ctx.drawImage(video, ...bounds, 0, 0, w, h)
+    return ctx.getImageData(0, 0, w, h)
+  }
+  const image = cropOnly ? { width, height } : read('overview', source, width, height)
+  const sample = { image, anchor, cropOnly }
+  if (detail) {
+    const { source, edge, ...region } = detail
+    sample.detail = { ...region, image: read('detail', source, edge, edge) }
+  }
+  return sample
+}
+
+const buffers = {}
+export const frames = typeof VideoFrame === 'function' && typeof OffscreenCanvas === 'function'
+
+export function unpack(data) {
+  if (!data.frame) return data
+  try {
+    return readPixels(buffers, data.frame, data.plan)
+  } catch {
+    // Some browsers transfer frames but cannot draw them on a worker.
+    self.postMessage({ usePixels: true })
+    return null
+  } finally {
+    data.frame.close()
+  }
+}

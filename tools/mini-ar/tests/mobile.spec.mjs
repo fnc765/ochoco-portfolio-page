@@ -159,6 +159,39 @@ test('real video, frame detection, loss, free placement, capture and stream clea
   expect(errors).toEqual([])
 })
 
+test.describe('high-density mobile camera', () => {
+  test.use({ deviceScaleFactor: 2 })
+  test('pixel fallback tracks the print and preserves full photo size at reduced live resolution', async ({
+    page,
+  }) => {
+    const errors = []
+    page.on('pageerror', (error) => errors.push(error.message))
+    await feed(page)
+    await page.addInitScript(() => Object.defineProperty(window, 'VideoFrame', { value: undefined }))
+    await local(page, url + '?fps=1')
+    await page.evaluate(() => (window.scene.card = 'front'))
+    await page.locator('#start').click()
+    await expect(page.locator('body')).toHaveAttribute('data-tracked', 'frame')
+    await page.locator('#hand').click()
+    await expect(page.locator('#rates')).toHaveText(
+      /映像 [1-9]\d* fps\s+描画 [1-9]\d* fps\s+名刺 [1-9]\d*\/秒\s+手 \d+\/秒/,
+    )
+    await expect(page.locator('#snap')).toBeEnabled()
+    const liveWidth = () => page.locator('#model').evaluate((c) => c.width)
+    expect(await liveWidth()).toBeLessThan(780)
+    await page.locator('#snap').click()
+    const shot = page.locator('#shot')
+    await expect(shot).toBeVisible()
+    await shot.evaluate((img) => img.decode())
+    expect(await shot.evaluate((img) => [img.naturalWidth, img.naturalHeight])).toEqual([780, 1600])
+    expect(await liveWidth()).toBeLessThan(780)
+    await page.locator('#photo .close').click()
+    await page.locator('#exit').click()
+    await expect(page.locator('#rates')).toBeHidden()
+    expect(errors).toEqual([])
+  })
+})
+
 test('preview gaze follows a held pointer, releases without a tap and still accepts quick taps', async ({
   page,
 }) => {

@@ -52,9 +52,19 @@ export class Effects {
     const { x, y, size } = pose
     const c = this.base,
       f = this.front
-    for (const ctx of [c, f]) ctx.clearRect(0, 0, this.w, this.h)
+    // In marker mode WebGL owns the floor. Idle overlays don't need to
+    // repaint two full-screen transparent canvases at the animation rate.
+    if (this.hadFloor) c.clearRect(0, 0, this.w, this.h)
+    if (this.hadAccent) f.clearRect(0, 0, this.w, this.h)
+    this.hadFloor = size > 1 && !pose.card
+    this.hadAccent = !!(
+      cue ||
+      finger ||
+      this.bursts.length ||
+      (actor && t - actor.start <= moves[actor.action]?.duration)
+    )
     const clock = reduced ? 0 : t
-    if (size > 1 && !pose.card) {
+    if (this.hadFloor) {
       c.save()
       c.translate(x, y)
       c.scale(size / 200, size / 200)

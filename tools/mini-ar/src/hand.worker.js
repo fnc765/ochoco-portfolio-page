@@ -1,4 +1,5 @@
 import { openHand } from './hand.js'
+import { frames, unpack } from './sampling.js'
 
 // Classic worker: the MediaPipe WASM bootstrap uses importScripts on Safari.
 let detector
@@ -12,11 +13,14 @@ async function start() {
     return self.postMessage({ usePage: true })
   }
   detector = await openHand(canvas, new URL('.', self.location).href.slice(0, -1))
-  self.postMessage({ ready: true })
+  self.postMessage({ ready: true, frames })
 }
-self.onmessage = ({ data: { image, time } }) => {
+self.onmessage = ({ data }) => {
+  const sample = unpack(data)
+  if (!sample) return
+  const { time } = data
   try {
-    self.postMessage({ tip: detector.detect(image, time), time })
+    self.postMessage({ tip: detector.detect(sample.image, time), time })
   } catch {
     self.postMessage({ error: true })
   }

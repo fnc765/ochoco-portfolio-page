@@ -31,6 +31,19 @@ let zoom = 1,
   loading = false,
   paused = false
 let last = seconds()
+let photoDpr, liveDpr
+const showRates = new URLSearchParams(location.search).get('fps') === '1'
+const meter = showRates && document.createElement('div')
+if (meter) {
+  meter.id = 'rates'
+  view.append(meter)
+}
+let windowStart = 0,
+  videoStart = null,
+  draws = 0,
+  scans = 0,
+  inferences = 0,
+  smoothWindows = 0
 const pos = { x: 0, y: 0, size: 0, card: null }
 const effects = new Effects($('floor'), $('effects'))
 
@@ -41,19 +54,61 @@ function toast(message) {
   toastId = setTimeout(() => ($('notice').hidden = true), 4500)
 }
 
+function resetRates() {
+  windowStart = performance.now()
+  videoStart = camera.presented
+  draws = scans = inferences = smoothWindows = 0
+}
+
+function resolution() {
+  const dpr = mode === 'preview' ? photoDpr : liveDpr
+  stage.resize(w, h, dpr)
+  effects.resize(w, h, dpr)
+  nextRender = 0
+  resetRates()
+  if (meter) meter.hidden = mode === 'preview' || mode === 'waiting'
+}
+
+function sampleRates(now) {
+  const elapsed = (now - windowStart) / 1000
+  if (elapsed < 1) return
+  const fps = draws / elapsed
+  if (meter) {
+    const rate = (n) => Math.round(n / elapsed)
+    const video = videoStart == null ? '—' : rate(camera.presented - videoStart)
+    videoStart = camera.presented
+    meter.textContent = `映像 ${video} fps　描画 ${rate(draws)} fps　名刺 ${rate(scans)}/秒　手 ${rate(inferences)}/秒`
+  }
+  // Don't resize during acquisition, dialogs or when a background tab wakes.
+  if (draws && elapsed < 2 && canInteract() && !reduced.matches) {
+    smoothWindows = fps > 53 ? smoothWindows + 1 : 0
+    const floor = Math.min(1, photoDpr, 1280 / Math.max(w, h))
+    const scale = fps < 26 ? -0.5 : fps < 36 ? -0.25 : smoothWindows >= 4 ? 0.25 : 0
+    const next = clamp(liveDpr + scale, floor, Math.min(1.75, photoDpr, 1600 / Math.max(w, h)))
+    if (next !== liveDpr) {
+      liveDpr = next
+      resolution()
+    }
+  }
+  windowStart = now
+  draws = scans = inferences = 0
+}
+
 function resize() {
   w = view.clientWidth
   h = view.clientHeight
   portrait = !(h <= 540 && w > h)
-  const dpr = Math.min(devicePixelRatio, 2.25, 2150 / Math.max(w, h))
-  stage.resize(w, h, dpr)
-  effects.resize(w, h, dpr)
+  photoDpr = Math.min(devicePixelRatio, 2.25, 2150 / Math.max(w, h))
+  liveDpr = Math.min(photoDpr, 1.5, 1280 / Math.max(w, h))
+  resolution()
   free = null
   tip = null
   lock.reset()
   signs.reset()
   if (mode === 'marker') {
     if (marker) lostAt = seconds()
+    // A crop or result from the old viewport belongs to another projection.
+    camera.track('marker', true)
     marker = detected = null
     resetPlay()
     updateBar()
@@ -255,7 +310,10 @@ function setupMoves() {
 }
 
 function setMode(next) {
+  const previous = mode
   mode = body.dataset.mode = next
+  if (previous !== mode && (previous === 'preview' || mode === 'preview' || previous === 'waiting'))
+    resolution()
   $('live').hidden = next === 'preview'
   $('floor').hidden = next === 'marker'
   $('mode').hidden = next === 'waiting'
@@ -299,6 +357,7 @@ function exit() {
 const camera = new Camera($('feed'), {
   marker({ marker: target, ready }) {
     if (mode !== 'marker' || ready) return
+    if (target) scans++
     const wasVisible = !!marker
     const video = $('feed')
     const focal = focalPixels(w, h, video.videoWidth, video.videoHeight)
@@ -328,8 +387,11 @@ const camera = new Camera($('feed'), {
     signs.reset()
     // CardLock already absorbs momentary occlusion. If it actually released,
     // give the user a few seconds to reframe without starting a second show.
-    if (marker) appear(seconds() - lostAt < 4 ? 'resume' : 'summon')
-    else {
+    if (marker) {
+      // Exclude time spent looking for the card from the rendering budget.
+      resetRates()
+      appear(seconds() - lostAt < 4 ? 'resume' : 'summon')
+    } else {
       lostAt = seconds()
       resetPlay()
       updateBar()
@@ -337,6 +399,7 @@ const camera = new Camera($('feed'), {
     return lock.anchor
   },
   hand(data) {
+    if (!data.ready) inferences++
     if (data.ready) {
       $('hand').classList.remove('busy')
       $('hand').setAttribute('aria-busy', 'false')
@@ -344,8 +407,8 @@ const camera = new Camera($('feed'), {
       const x = data.tip.x * w,
         y = data.tip.y * h
       tip = {
-        x: tip ? 0.4 * tip.x + 0.6 * x : x,
-        y: tip ? 0.4 * tip.y + 0.6 * y : y,
+        x: tip ? 0.22 * tip.x + 0.78 * x : x,
+        y: tip ? 0.22 * tip.y + 0.78 * y : y,
         palm: data.tip.palm && {
           x: tip?.palm ? 0.55 * tip.palm.x + 0.45 * data.tip.palm.x * w : data.tip.palm.x * w,
           y: tip?.palm ? 0.55 * tip.palm.y + 0.45 * data.tip.palm.y * h : data.tip.palm.y * h,
@@ -379,11 +442,14 @@ function draw(now) {
   const t = now / 1000,
     dt = Math.min(0.1, Math.max(0.001, t - last))
   last = t
-  if (!paused) camera.tick(now, w / h)
   if (tip && now - tip.time > 1500) tip = null
   const visible = mode === 'preview' || mode === 'free' || !!marker
-  if (!visible) pos.size = 0
-  else follow(pos, placement(), dt)
+  if (!visible && !pos.size) return
+  if (visible) draws++
+  if (!visible) {
+    pos.size = 0
+    pos.card = null
+  } else follow(pos, placement(), dt)
   if (!visible) avatar = pos
   const local = visible && stage.actor ? updatePlay(t, dt) : null
   const age = t - (stage.actor?.spawn ?? -1)
@@ -398,7 +464,7 @@ function draw(now) {
   effects.draw(
     t,
     base,
-    touch || (tip?.sign === 'point' ? tip : null),
+    visible ? touch || (tip?.sign === 'point' ? tip : null) : null,
     mode === 'preview',
     reduced.matches,
     actual,
@@ -407,13 +473,21 @@ function draw(now) {
   )
 }
 
-// Avoid rendering 60–120 frames per second on a phone while tracking a
-// typical 30 fps camera. Keep wall-clock time for gestures and interpolation.
+// Input is paced by new camera frames. Interpolate the pose and animate
+// independently between detections, even on a 30 Hz camera.
 let nextRender = 0
 function frame(now) {
-  if (!paused && now >= nextRender - 1) {
-    nextRender = Math.max(nextRender + 1000 / 30, now)
-    draw(performance.now())
+  if (!paused) {
+    const time = performance.now()
+    if (camera.active) {
+      camera.tick(time, w / h)
+      sampleRates(time)
+    }
+    if (now >= nextRender - 1) {
+      const interval = 1000 / (camera.active && !reduced.matches ? 60 : 30)
+      nextRender = Math.max(nextRender + interval, now + interval * 0.5)
+      draw(time)
+    }
   }
   animation = requestAnimationFrame(frame)
 }
@@ -608,16 +682,24 @@ function wirePhoto() {
     if (!camera.active || !stage.actor || !pos.size || paused) return
     const ticket = camera.ticket
     const image = document.createElement('canvas')
-    image.width = $('model').width
-    image.height = $('model').height
+    image.width = Math.floor(w * photoDpr)
+    image.height = Math.floor(h * photoDpr)
     const ctx = image.getContext('2d')
     try {
       paused = true
       drawVideo(ctx, $('feed'))
       // Read WebGL in the render task, before the default framebuffer is cleared.
-      stage.renderer.render(stage.scene, stage.camera)
-      if (mode !== 'marker') ctx.drawImage($('floor'), 0, 0)
-      ctx.drawImage($('model'), 0, 0)
+      if (mode !== 'marker') ctx.drawImage($('floor'), 0, 0, image.width, image.height)
+      try {
+        if (photoDpr !== liveDpr) stage.renderer.setPixelRatio(photoDpr)
+        stage.renderer.render(stage.scene, stage.camera)
+        ctx.drawImage($('model'), 0, 0)
+      } finally {
+        if (photoDpr !== liveDpr) {
+          stage.renderer.setPixelRatio(liveDpr)
+          stage.renderer.render(stage.scene, stage.camera)
+        }
+      }
       image.toBlob((blob) => {
         if (!blob || camera.ticket !== ticket) {
           paused = false

@@ -61,9 +61,38 @@ function framed(gray, corners) {
   return !(center.filter((p) => p < cut).length >= 22 && gap.filter((p) => p > cut).length >= 27)
 }
 
-// Fit each side to its full contour. Single rounded corner pixels otherwise
-// cause large changes in the estimated surface normal on a distant card.
-function refine(corners, contour) {
+// Once locked, look for the outside white-to-black transition across each
+// known edge. A large motion, occlusion or weak contrast falls back to the
+// full contour detector on the same crop.
+function edgePoints(gray, p, dx, dy, len) {
+  const points = []
+  const radius = Math.min(18, Math.ceil(len * 0.14))
+  for (let i = 0; i < 24; i++) {
+    const along = len * (0.12 + (0.76 * i) / 23)
+    const x = p.x + along * dx,
+      y = p.y + along * dy
+    let best = 48,
+      offset
+    let prev, prev2
+    for (let j = -radius - 1; j <= radius + 1; j++) {
+      const u = Math.round(x - j * dy),
+        v = Math.round(y + j * dx)
+      const value =
+        u >= 0 && u < gray.width && v >= 0 && v < gray.height ? gray.data[u + v * gray.width] : undefined
+      if (prev2 - value > best) {
+        best = prev2 - value
+        offset = j - 1 + (prev - value) / best - 0.5
+      }
+      prev2 = prev
+      prev = value
+    }
+    if (offset !== undefined) points.push({ x: x - offset * dy, y: y + offset * dx })
+  }
+  return points
+}
+
+// Fit the four lines, not just their rounded corner pixels.
+function refine(corners, contour, gray) {
   const lines = corners.map((p, i) => {
     const q = corners[(i + 1) % 4]
     const len = length(p, q)
@@ -73,31 +102,35 @@ function refine(corners, contour) {
       u = 0,
       v = 0,
       uu = 0,
-      uv = 0
-    for (const r of contour) {
+      uv = 0,
+      vv = 0
+    for (const r of contour ?? edgePoints(gray, p, dx, dy, len)) {
       const x = r.x - p.x,
         y = r.y - p.y
       const t = x * dx + y * dy,
         d = y * dx - x * dy
-      if (t < 0.08 * len || t > 0.92 * len || Math.abs(d) > 2.5) continue
+      if (contour && (t < 0.08 * len || t > 0.92 * len || Math.abs(d) > 2.5)) continue
       n++
       u += t
       v += d
       uu += t * t
       uv += t * d
+      vv += d * d
     }
     const slope = n > 5 ? (n * uv - u * v) / (n * uu - u * u) : 0
     const offset = n > 5 ? (v - slope * u) / n : 0
+    if (gray && (n < 20 || vv - slope * uv - offset * v > n * 1.2)) return null
     const a = -dy - slope * dx,
       b = dx - slope * dy
     return { a, b, c: a * p.x + b * p.y + offset }
   })
+  if (lines.includes(null)) return null
   return corners.map((p, i) => {
     const l = lines[i],
       r = lines[(i + 3) % 4]
     const det = l.a * r.b - r.a * l.b
     const point = { x: (l.c * r.b - r.c * l.b) / det, y: (l.a * r.c - r.a * l.c) / det }
-    return length(point, p) < 3 ? point : p
+    return gray || length(point, p) < 3 ? point : p
   })
 }
 
@@ -237,9 +270,21 @@ export function createDetector() {
   const gray = new CV.Image(),
     binary = new CV.Image(),
     scratch = []
-  return function detect(image, scanQR = true, accept = () => true) {
+  return function detect(image, scanQR = true, accept = () => true, previous = null) {
     const { width, height } = image
     CV.grayscale(image, gray)
+    if (previous) {
+      const corners = refine(previous, null, gray)
+      if (
+        corners &&
+        corners.every((p, i) => length(p, previous[i]) < 25) &&
+        CV.isContourConvex(corners) &&
+        framed(gray, corners)
+      ) {
+        const hit = target(corners, width, height, 'frame')
+        if (accept(hit)) return hit
+      }
+    }
     CV.adaptiveThreshold(gray, binary, 3, 7)
     const contours = CV.findContours(binary, scratch)
     let best = null,
@@ -324,14 +369,21 @@ export function createScanner() {
   const overview = createDetector()
   const cropped = createDetector()
   let scans = 0
-  return function scan({ image, detail, anchor }) {
+  return function scan({ image, detail, anchor, cropOnly }) {
     const accept = (hit) => !anchor || sameCard(anchor, hit)
     if (anchor?.kind !== 'qr') {
       let frame = null
       if (detail && anchor) {
-        const precise = cropped(detail.image, false, (hit) => accept(detectDetail(detail, hit)))
+        const prior =
+          cropOnly &&
+          anchor.corners?.map((p) => ({
+            x: ((p.x - detail.x) / detail.w) * detail.image.width,
+            y: ((p.y - detail.y) / detail.h) * detail.image.height,
+          }))
+        const precise = cropped(detail.image, false, (hit) => accept(detectDetail(detail, hit)), prior)
         if (precise) frame = detectDetail(detail, precise)
       }
+      if (cropOnly) return frame ? orient(frame, image, detail, anchor) : null
       frame ??= overview(image, false, accept)
       if (!frame && detail && !anchor) {
         const small = cropped(detail.image, false)

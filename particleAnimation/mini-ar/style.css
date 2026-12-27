@@ -120,6 +120,18 @@ svg {
 #view > * {
   pointer-events: none;
 }
+#view #rates {
+  inset: calc(var(--top) + 50px) auto auto 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  height: auto;
+  background: #141414c9;
+  border-radius: 6px;
+  padding: 4px 9px;
+  color: white;
+  font: 12px/1.5 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
 #feed {
   object-fit: cover;
   visibility: hidden;

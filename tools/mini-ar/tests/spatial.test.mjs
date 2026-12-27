@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Euler, Quaternion, Vector3, PerspectiveCamera, MathUtils } from 'three'
 import { cardPlacement, project, solveCard, focalPixels, fingerOnCard } from '../src/spatial.js'
+import { follow } from '../src/stage.js'
 
 const unitSquare = [
   [-0.5, 0, -0.5],
@@ -25,6 +26,19 @@ function scene(tilt, yaw, roll = 0, w = 390, h = 800, origin = new Vector3(0.23,
   const pose = cardPlacement(solution, w, h, f, 1)
   return { point, rotation, solution, origin, pose, w, h }
 }
+
+test('smoothing damps jitter and responds quickly to deliberate camera motion', () => {
+  function response(shift) {
+    const { pose, origin } = scene(55, 0)
+    const start = pose.x
+    origin.x += shift
+    const goal = scene(55, 0, 0, 390, 800, origin).pose
+    follow(pose, goal, 1 / 60)
+    return (pose.x - start) / (goal.x - start)
+  }
+  assert.ok(response(0.003) < 0.25)
+  assert.ok(response(0.2) > 0.6)
+})
 
 test('print axes and camera depth survive quarter turns, side/back views and a rolled phone', () => {
   for (const w of [390, 800]) {
