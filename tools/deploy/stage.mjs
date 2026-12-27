@@ -21,6 +21,7 @@ const paths = [
   'print-photo/browser-detection.js', 'print-photo/camera.js', 'print-photo/location.js',
   'print-photo/frame-render.js', 'print-photo/image-utils.js',
   'mini-ar/index.html', 'mini-ar/style.css', 'mini-ar/marker.svg',
+  'mini-ar/fonts/rounded-bold.woff2', 'mini-ar/fonts/OFL.txt',
   ...Object.entries(files).flatMap(([dir, names]) => names.map(name => 'mini-ar/' + dir + '/' + name)),
   ...['app.js', 'hand.js', 'hand.worker.js', 'marker.worker.js', 'hand_landmarker.task', 'licenses.txt',
     'vision_wasm_internal.js', 'vision_wasm_internal.wasm', 'vision_wasm_nosimd_internal.js',
