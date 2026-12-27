@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { Euler, Group, Object3D, Quaternion, Vector3 } from 'three'
 import { Pose } from '../src/pose.js'
-import { choreography, dances, moves } from '../src/motions.js'
+import { choreography, dances, moves, summonDuration } from '../src/motions.js'
 import { Visit, towardsHand } from '../src/visit.js'
 import { cardPlacement, project } from '../src/spatial.js'
 import { outfits } from '../src/stage.js'
@@ -146,4 +146,56 @@ test('the head follows a side glance and releases it smoothly', async () => {
   assert.ok(actor.glance > 0)
   for (let i = 0; i < 15; i++) tick(-25)
   assert.ok(actor.glance < -23)
+})
+
+test('summoning lands on the card, notices the viewer, waves and settles on every rig', async () => {
+  for (const { id } of outfits) {
+    const { actor, root } = await rig(id)
+    const { morphTargetDictionary: keys, morphTargetInfluences: weights } = actor.mesh
+    const at = (name) => root.getObjectByName(name).getWorldPosition(new Vector3())
+    actor.react('summon', 0)
+    const wrist = []
+    for (let frame = 0; frame <= 93; frame++) {
+      const t = frame / 30
+      const move = choreography('summon', t)
+      actor.update(t, 1 / 30, null, false, 16, 23, move)
+      assert.ok(weights.every((v) => Number.isFinite(v) && v >= 0 && v <= 1))
+      if (frame === 3) assert.ok(move.summon.ring > move.summon.scale)
+      if (frame === 15) {
+        assert.ok(at('LeftFoot').y > 0.14)
+        assert.ok(move.summon.shadow < 0.4)
+        assert.equal(weights[keys.Expr_20_Squeeze], 1)
+      }
+      if (frame === 26) {
+        assert.ok(at('Hips').y < actor.base.y - 0.02)
+        for (const leg of ['LeftFoot', 'RightFoot']) assert.ok(Math.abs(at(leg).y - 0.055) < 0.001)
+        assert.equal(actor.glance, 0)
+      }
+      if (frame === 36) assert.equal(weights[keys.Expr_12_Oops], 1)
+      if (frame === 55) {
+        assert.ok(actor.glance > 21 && actor.liftHead > 14)
+        assert.equal(weights[keys.Expr_13_Smile], 1)
+      }
+      if (frame === 67) assert.equal(weights[keys.Expr_14_WinkL], 1)
+      if (frame >= 52 && frame <= 78) wrist.push(at('RightHand').x)
+      if (frame === 93) {
+        assert.equal(move, null)
+        // The global idle blink can overlap the end of the greeting.
+        assert.equal(weights[keys.Eyes_Jito], 0.75 * (1 - weights[keys.Blink]))
+        assert.equal(weights[keys.Mouth_Fangs], 1)
+      }
+    }
+    assert.ok(Math.max(...wrist) - Math.min(...wrist) > 0.04, id)
+  }
+})
+
+test('reduced motion replaces the jump and sparks with a small greeting', () => {
+  for (let t = 0; t < summonDuration(true); t += 0.05) {
+    const move = choreography('summon', t, true)
+    assert.equal(move.summon, undefined)
+    assert.equal(move.up, 0)
+    assert.equal(move.face, 'Expr_13_Smile')
+    assert.equal(move.attention, 1)
+  }
+  assert.equal(choreography('summon', summonDuration(true), true), null)
 })

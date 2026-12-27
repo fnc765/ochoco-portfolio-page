@@ -1,4 +1,4 @@
-import { groups, moves, dances, calmMoves } from './motions.js'
+import { groups, moves, dances, calmMoves, landing, summonDuration } from './motions.js'
 import { Visit, towardsHand } from './visit.js'
 import { Stage, avatarPoint, follow, outfits } from './stage.js'
 import { focalPixels, solveCard, cardPlacement, project } from './spatial.js'
@@ -19,7 +19,8 @@ const lock = new CardLock()
 const signs = new SignLatch()
 let mode = 'preview',
   marker = null,
-  detected = null
+  detected = null,
+  lostAt = -Infinity
 let hands = false,
   tip = null,
   lastPoke = 0,
@@ -51,6 +52,7 @@ function resize() {
   lock.reset()
   signs.reset()
   if (mode === 'marker') {
+    if (marker) lostAt = seconds()
     marker = detected = null
     resetPlay()
     updateBar()
@@ -80,14 +82,22 @@ function placement() {
   }
 }
 
-function appear() {
+function appear(kind = 'change') {
   resetPlay()
   updateBar()
   const time = seconds()
   Object.assign(pos, placement())
-  if (stage.actor) stage.actor.spawn = time
-  const center = project(pos, 0, 0.35)
-  effects.burst(time, center.x, center.y, true)
+  effects.bursts.length = 0
+  if (!stage.actor) return
+  stage.actor.spawn = kind === 'change' ? time : -Infinity
+  if (kind === 'summon') {
+    $('snap').disabled = true
+    stage.actor.react('summon', time)
+    body.dataset.action = 'summon'
+  } else if (kind === 'change') {
+    const center = project(pos, 0, 0.35)
+    effects.burst(time, center.x, center.y, true)
+  }
 }
 
 const visit = new Visit()
@@ -145,6 +155,9 @@ function play(action, side = 1, source = 'button') {
 function updatePlay(t, dt) {
   const actor = stage.actor
   const age = t - actor.start
+  if (actor.action === 'summon' && age >= summonDuration(reduced.matches)) {
+    actor.action = body.dataset.action = ''
+  }
   if (medley && age >= moves[actor.action].duration) {
     play(dances[(dances.indexOf(actor.action) + 1) % dances.length], 1, 'cycle')
   }
@@ -153,13 +166,14 @@ function updatePlay(t, dt) {
     play(calmMoves[idleIndex++ % calmMoves.length], 1, 'idle')
   }
   const requested = actor.action === 'come' && age < 2.36
-  const available = !medley && t >= manualUntil && canInteract() && !touch
+  const inFlight = actor.action === 'summon' && !reduced.matches && age < landing
+  const available = !inFlight && !medley && t >= manualUntil && canInteract() && !touch
   const point = available ? towardsHand(pos, tip, w, h) : null
   const reached = visit.update(t, dt, pos, point, requested, reduced.matches)
   avatar = visit.placement(pos, w)
   const visiting = String(visit.offset.length() > 0.018)
   if (body.dataset.visiting !== visiting) body.dataset.visiting = visiting
-  const focus = touch || (point && tip?.sign !== 'point' ? point : tip)
+  const focus = touch || (!inFlight && (point && tip?.sign !== 'point' ? point : tip))
   const local = focus ? avatarPoint(focus.x, focus.y, avatar, stage.angle + visit.heading) : null
   if (reached && tip?.sign !== 'point') {
     play(['hug', 'five', 'clap'][arrival++ % 3], Math.sign(local.x) || 1, 'hand')
@@ -184,8 +198,14 @@ function updateBar() {
   const bar = $('playbar')
   if (bar.parentNode !== parent) parent.prepend(bar)
   bar.hidden = !stage.actor || !(preview || mode === 'free' || marker)
+  $('summon').disabled = bar.hidden
 }
 function setupMoves() {
+  $('summon').onclick = () => {
+    $('moves').close()
+    if (mode === 'marker' && !marker) return
+    appear('summon')
+  }
   $('dance').onclick = () => {
     if (medley) {
       resetPlay()
@@ -242,6 +262,7 @@ function setMode(next) {
     next === 'marker' ? findCard : next === 'waiting' ? 'カメラの許可を待っています…' : ''
   $('say').hidden = true
   marker = detected = free = tip = touch = null
+  lostAt = -Infinity
   resetPlay()
   updateBar()
   lock.reset()
@@ -298,10 +319,13 @@ const camera = new Camera($('feed'), {
     if (wasVisible === !!marker) return lock.anchor
     if (marker) $('status').textContent = ''
     $('finder').hidden = !!marker
-    $('snap').disabled = !marker
+    if (!marker) $('snap').disabled = true
     signs.reset()
-    if (marker) appear()
+    // CardLock already absorbs momentary occlusion. If it actually released,
+    // give the user a few seconds to reframe without starting a second show.
+    if (marker) appear(seconds() - lostAt < 4 ? 'resume' : 'summon')
     else {
+      lostAt = seconds()
       resetPlay()
       updateBar()
     }
@@ -361,6 +385,11 @@ function draw(now) {
   const scale = reduced.matches || age >= 0.44 ? 1 : Math.max(0.02, 1 - Math.pow(1 - age / 0.44, 3))
   const base = { ...pos, size: pos.size * scale }
   const actual = { ...avatar, size: avatar.size * scale }
+  const cue = stage.draw(t, dt, actual, local, reduced.matches, visit, base)
+  // Only enable the shutter after drawing a visible model, also on replay.
+  if (visible && mode !== 'preview' && $('snap').disabled && (!cue || cue.scale >= 0.6)) {
+    $('snap').disabled = false
+  }
   effects.draw(
     t,
     base,
@@ -369,8 +398,8 @@ function draw(now) {
     reduced.matches,
     actual,
     stage.actor,
+    cue,
   )
-  stage.draw(t, dt, actual, local, reduced.matches, visit, base)
 }
 
 // Avoid rendering 60–120 frames per second on a phone while tracking a
@@ -387,6 +416,7 @@ function frame(now) {
 async function dress(index) {
   const { id, name } = outfits[index]
   if (loading || id === stage.id) return
+  const first = !stage.actor
   loading = true
   $('dress').disabled = true
   try {
@@ -398,7 +428,7 @@ async function dress(index) {
       .forEach((b, i) => b.setAttribute('aria-pressed', String(index === i)))
     body.dataset.outfit = id
     if (mode === 'preview') $('status').textContent = ''
-    if (mode !== 'marker' || marker) appear()
+    if (mode !== 'marker' || marker) appear(first && mode === 'preview' ? 'summon' : 'change')
     $('start').disabled = false
   } catch (err) {
     console.error(err)

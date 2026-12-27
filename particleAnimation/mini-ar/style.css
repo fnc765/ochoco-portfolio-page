@@ -563,6 +563,18 @@ dialog a {
   z-index: 1;
   padding: 14px 2px 9px;
 }
+#summon {
+  margin-left: auto;
+  min-height: 40px;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+#summon svg {
+  width: 17px;
+  color: #ffcfac;
+}
 #move-list h3 {
   font-size: 13px;
   margin: 8px 2px;

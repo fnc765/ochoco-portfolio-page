@@ -55,7 +55,7 @@ export class Pose {
     const add = (key) => (blend ? move[key] * blend : 0)
     const stride = visit?.stride * (reduced ? 0 : 1) || 0,
       gait = visit?.gait ?? 0
-    const cameraWeight = 1 - blend * 0.88
+    const cameraWeight = move?.attention ?? 1 - blend * 0.88
     this.glance = MathUtils.lerp(this.glance, eyeTurn * cameraWeight, 1 - Math.exp(-dt * 7))
     this.liftHead = MathUtils.lerp(this.liftHead, eyeLift * cameraWeight, 1 - Math.exp(-dt * 7))
     const liftHead = this.liftHead
@@ -186,8 +186,8 @@ export class Pose {
     if (move) {
       // Both endpoints include the lids. Crossfade them instead of applying
       // an automatic blink to a face whose eyes are already closed.
-      values[keys[move.face]] += blend * (1 - move.closeEyes)
-      if (move.closeEyes) values[keys.DozeClosed] = blend * move.closeEyes
+      values[keys[move.face]] += blend * (1 - move.mix)
+      if (move.mix) values[keys[move.nextFace]] += blend * move.mix
     }
     const rest = (1 - weight) * (1 - blend)
     values[keys.Blink] = blink * rest

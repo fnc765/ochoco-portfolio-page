@@ -137,11 +137,13 @@ export class Stage {
 
   draw(t, dt, position, tip, reduced, visit, base = position) {
     const { x, y, size, card } = position
+    let cue
     this.camera = card ? this.arCamera : this.flatCamera
     this.shadow.visible = this.floor.visible = !!card && size > 0.5
     this.pivot.visible = size > 0.5
     if (this.actor && this.pivot.visible) {
       const move = choreography(this.actor.action, t - this.actor.start, reduced)
+      cue = move?.summon
       const angle = this.angle + (move?.turn ?? 0) + (visit?.heading ?? 0)
       if (card) {
         const { origin, rotation, focal } = card
@@ -160,11 +162,15 @@ export class Stage {
         this.pivot.quaternion.copy(rotation)
         this.pivot.rotateY(angle)
         this.pivot.scale.copy(this.floor.scale)
+        // The paper stays fixed while the figure rises above it.
+        this.floor.scale.multiplyScalar(cue?.ring ?? 1)
+        this.shadow.children[0].material.opacity = cue?.shadow ?? 1
       } else {
         this.pivot.position.set(x - this.width / 2, this.height / 2 - y, 0)
         this.pivot.rotation.set(0.035, angle, 0, 'ZXY')
         this.pivot.scale.setScalar(size)
       }
+      if (cue) this.pivot.scale.multiplyScalar(cue.scale)
       // A small neck movement helps make eye contact from the front.
       // Keep the feet, torso and printed direction fixed on the marker.
       let lift = 0,
@@ -183,6 +189,7 @@ export class Stage {
       this.actor.update(t, dt, tip, reduced, lift, glance, move, visit, this.angle)
     }
     this.renderer.render(this.scene, this.camera)
+    return cue
   }
 }
 

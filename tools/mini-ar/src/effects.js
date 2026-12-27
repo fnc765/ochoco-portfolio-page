@@ -1,5 +1,5 @@
 import { project } from './spatial.js'
-import { dances, moves } from './motions.js'
+import { dances, moves, landing } from './motions.js'
 const tau = Math.PI * 2
 function shape(path) {
   let cached
@@ -48,7 +48,7 @@ export class Effects {
     this.bursts.push({ time, x, y, big })
   }
 
-  draw(t, pose, finger, preview, reduced, avatar, actor) {
+  draw(t, pose, finger, preview, reduced, avatar, actor, cue) {
     const { x, y, size } = pose
     const c = this.base,
       f = this.front
@@ -59,6 +59,7 @@ export class Effects {
       c.translate(x, y)
       c.scale(size / 200, size / 200)
       if (preview) {
+        c.globalAlpha = cue ? Math.max(0, Math.min(1, (cue.age - 2.55) / 0.55)) : 1
         for (let i = 0; i < 12; i++) {
           const a = (i * tau) / 12 + 0.35
           const px = Math.cos(a) * (89 + (i % 3) * 14)
@@ -73,17 +74,21 @@ export class Effects {
             (i % 3) * 0.21,
           )
         }
+        c.globalAlpha = 1
       }
       c.scale(1, 0.24)
+      if (cue) c.scale(cue.ring, cue.ring)
       drawCircle(c, clock)
       c.restore()
       c.save()
       c.translate(avatar.x, avatar.y)
       c.scale(avatar.size / 200, (avatar.size * 0.24) / 200)
+      if (cue) c.globalAlpha = cue.shadow
       drawShadow(c)
       c.restore()
     }
-    if (!reduced && actor && size > 1) accent(f, avatar, actor.action, t - actor.start)
+    if (cue) summonLight(f, avatar, cue.age)
+    else if (!reduced && actor && size > 1) accent(f, avatar, actor.action, t - actor.start)
     if (finger) {
       f.save()
       f.translate(finger.x, finger.y)
@@ -114,6 +119,83 @@ export class Effects {
       f.globalAlpha = 1
     }
   }
+}
+
+// Anchor the sparks to the paper, not the pixels where it was first found.
+// Screen-facing glints stay legible even at a shallow camera angle.
+function summonLight(c, pose, t) {
+  const size = Math.min(pose.size, 460)
+  const gold = '#ffcf73', rose = '#ff789b', white = '#fffcef'
+  c.save()
+  if (t < 0.72) {
+    const glow = Math.sin(Math.PI * t / 0.72)
+    const center = project(pose, 0, 0.09)
+    const radius = size * (0.09 + 0.31 * glow)
+    const light = c.createRadialGradient(center.x, center.y, 0, center.x, center.y, radius)
+    light.addColorStop(0, '#fffdec')
+    light.addColorStop(0.3, '#ffe4abb0')
+    light.addColorStop(1, '#ff759300')
+    c.globalAlpha = glow
+    c.fillStyle = light
+    c.fillRect(center.x - radius, center.y - radius, radius * 2, radius * 2)
+    c.globalAlpha = 1
+  }
+  // Two small spirals peel away from the opening ring.
+  if (t < 1.12) {
+    for (let i = 0; i < 14; i++) {
+      const p = (t - 0.026 * i) / 0.77
+      if (p < 0 || p > 1) continue
+      const a = (i % 2) * Math.PI + p * 3.7 + i * 0.37
+      const r = 0.36 + 0.075 * Math.sin(i * 4)
+      const point = project(pose, r * Math.cos(a), 0.04 + p * (0.66 + 0.31 * Math.sin(i)), r * Math.sin(a))
+      const sparkle = Math.sin(Math.PI * p) * size / 280
+      stamp(c, i % 5 ? star : heart, point.x, point.y, sparkle, [white, gold, rose][i % 3], a * 0.25)
+    }
+  }
+  const impact = (t - landing) / 0.46
+  if (impact > 0 && impact < 1) {
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * tau
+      const r = 0.1 + 0.39 * (1 - (1 - impact) ** 2)
+      const y = (0.32 + 0.23 * (i % 3)) * impact * (1 - impact)
+      const dot = project(pose, r * Math.cos(a), y, r * Math.sin(a))
+      stamp(c, star, dot.x, dot.y, Math.sin(Math.PI * impact) * size / 345, i % 2 ? gold : white, a)
+    }
+  }
+  const head = project(pose, 0, 0.8)
+  c.translate(head.x, head.y)
+  c.scale(size, size)
+  // Three strokes for the instant she notices you, then a pair of hearts.
+  const notice = (t - 1.04) / 0.42
+  if (notice > 0 && notice < 1) {
+    c.translate(0.224, -0.096)
+    c.lineCap = 'round'
+    for (const angle of [-1.28, -0.71, -0.14]) {
+      c.save()
+      c.rotate(angle)
+      c.beginPath()
+      c.moveTo(0.025 + 0.045 * notice, 0)
+      c.lineTo(0.025 + 0.045 * notice + 0.06 * Math.sin(Math.PI * notice), 0)
+      c.globalAlpha = Math.min(1, 4 * (1 - notice))
+      c.lineWidth = 0.023
+      c.strokeStyle = white
+      c.stroke()
+      c.lineWidth = 0.012
+      c.strokeStyle = '#ffac34'
+      c.stroke()
+      c.restore()
+    }
+  }
+  for (let i = 0; i < 2; i++) {
+    const p = (t - 1.58 - i * 0.36) / 0.85
+    if (p < 0 || p > 1) continue
+    const x = -0.33 - 0.035 * Math.sin(p * 5 + i)
+    const y = 0.087 - 0.29 * p
+    const s = (i ? 0.004 : 0.006) * Math.sin(Math.PI * p)
+    stamp(c, heart, x, y, s * 1.19, white, -0.24)
+    stamp(c, heart, x, y, s, i ? '#ffa8bc' : '#ff5888', -0.24)
+  }
+  c.restore()
 }
 
 export function drawCircle(c, clock) {

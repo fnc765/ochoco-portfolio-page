@@ -58,10 +58,73 @@ const { sin, cos, max } = Math
 const smooth = (n) => (n <= 0 ? 0 : n >= 1 ? 1 : n * n * (3 - 2 * n))
 const curve = (t, a, b) => smooth((t - a) / (b - a))
 
+// Separate from the 24 selectable gestures. The circle, shadow, and rig
+// share a single clock, even when frames are dropped during camera startup.
+export const summonDuration = (reduced) => (reduced ? 1.6 : 3.1)
+export const landing = 0.78
+
+function summon(f, t, reduced) {
+  const hold = (a, b, c, d) => curve(t, a, b) * (1 - curve(t, c, d))
+  if (reduced) {
+    f.weight = hold(0, 0.4, 1.1, 1.6)
+    f.attention = 1
+    f.arms = (s) => (s < 0 ? { arm: 42, elbow: 64 } : {})
+    return f
+  }
+
+  // First open the seal, then pop out in an arc and absorb the landing.
+  const flight = Math.min(1, max(0, (t - 0.18) / (landing - 0.18)))
+  const jump = 4 * flight * (1 - flight)
+  const tuck = hold(0.26, 0.46, 0.51, landing)
+  const dip = hold(landing, 0.88, 0.89, 1.12)
+  const look = curve(t, 0.92, 1.24)
+  const wave = hold(1.38, 1.72, 2.61, 3.05)
+  const swing = sin(tau * (t - 1.68) * 2.55)
+  f.summon = {
+    age: t,
+    scale: Math.max(0.001, 1 - (1 - curve(t, 0.17, 0.54)) ** 2),
+    ring: 0.04 + 0.96 * curve(t, 0, 0.27) + 0.09 * hold(landing, 0.89, 0.9, 1.18),
+    shadow: curve(t, 0.19, 0.46) * (1 - jump * 0.74),
+  }
+  f.weight = 1 - curve(t, 2.7, 3.1)
+  f.up = 0.112 * jump - 0.027 * dip
+  f.bend = 12 * dip - 7 * tuck - 4 * hold(1.03, 1.19, 1.21, 1.46)
+  f.twist = -14 * (1 - look) - 5 * wave
+  f.lean = -4 * jump + (2 + swing) * wave
+  f.tail = 23 * jump - 14 * dip + 18 * swing * wave
+  // Look down at the shoes first. Only seek the camera after both feet land.
+  f.attention = look
+  f.pitch = 9 * (1 - look) - 15 * tuck + 5 * dip - 7 * hold(1, 1.22, 1.24, 1.48)
+  f.yaw = -13 * (1 - look)
+  f.roll = -8 * tuck - 12 * hold(0.98, 1.18, 1.32, 1.6) + (6 + swing * 2) * wave
+  f.arms = (s) => ({
+    arm: (72 - s * 13) * jump + 16 * dip + (s < 0 ? 61 + 6 * swing : 11) * wave,
+    elbow: 14 * tuck + (s < 0 ? 42 + 18 * swing : 13) * wave,
+    forward: 6 * tuck + (s < 0 ? 8 : 5) * wave,
+    thigh: -18 * tuck,
+    knee: (s < 0 ? 56 : 29) * tuck,
+    kick: 10 * tuck,
+    foot: dip > 0 ? [s * 0.094, 0.055, 0] : null,
+  })
+  if (t < 1.24) {
+    f.face = 'Expr_20_Squeeze'
+    f.nextFace = 'Expr_12_Oops'
+    f.mix = curve(t, 0.93, 1.07)
+  } else if (t < 1.6) {
+    f.face = 'Expr_12_Oops'
+    f.nextFace = 'Expr_13_Smile'
+    f.mix = curve(t, 1.34, 1.54)
+  } else {
+    f.nextFace = 'Expr_14_WinkL'
+    f.mix = hold(2, 2.14, 2.34, 2.47)
+  }
+  return f
+}
+
 // Values are additive angles in the bind axes (degrees), or displacements
 // in avatar heights. All clips start and finish in the same resting pose.
 export function choreography(action, age, reduced = false) {
-  const duration = moves[action]?.duration
+  const duration = action === 'summon' ? summonDuration(reduced) : moves[action]?.duration
   if (!duration || age < 0 || age >= duration) return null
   const p = age / duration
   const hold = (a, b, c, d) => curve(p, a, b) * (1 - curve(p, c, d))
@@ -79,9 +142,10 @@ export function choreography(action, age, reduced = false) {
     up: 0,
     tail: 0,
     face: 'Expr_13_Smile',
-    closeEyes: 0,
+    mix: 0,
     arms: () => ({}),
   }
+  if (action === 'summon') return summon(f, age, reduced)
   const smile = 'Expr_13_Smile',
     wink = 'Expr_14_WinkL',
     calm = 'Expr_17_Calm',
@@ -260,7 +324,8 @@ export function choreography(action, age, reduced = false) {
       f.roll = 13 * wave
       f.bend = 7
       f.face = 'Doze'
-      f.closeEyes = curve(nod, 0.16, 0.8)
+      f.nextFace = 'DozeClosed'
+      f.mix = curve(nod, 0.16, 0.8)
       f.arms = both(0.05, 0.393, 0.157)
       break
     }
