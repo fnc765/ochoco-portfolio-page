@@ -21,16 +21,24 @@ test('preview, all clothes, gestures, mobile layouts and camera denial', async (
     Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia } })
   })
   await local(page)
+  await expect(page.getByRole('link', { name: 'ポートフォリオに戻る' })).toHaveAttribute('href', '../')
+  await expect(page.getByRole('main', { name: 'ミニシフォン AR' })).toBeVisible()
+  await expect(page.locator('header')).not.toContainText('ミニシフォン AR')
+  const fontCount = await page.evaluate(async () =>
+    (await document.fonts.load('700 24px "M PLUS Rounded 1c"', 'シフォン')).length,
+  )
+  expect(fontCount).toBe(1)
   for (const [width, height] of [
     [320, 568],
     [390, 844],
+    [568, 320],
     [768, 360],
     [1240, 740],
   ]) {
     await page.setViewportSize({ width, height })
     expect(
       await page.evaluate(() =>
-        [...document.querySelectorAll('header button,.preview-controls button')].every((b) => {
+        [...document.querySelectorAll('header a, header button, .preview-controls button')].every((b) => {
           const r = b.getBoundingClientRect()
           return r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight
         }),
@@ -108,6 +116,7 @@ test('real video, frame detection, loss, free placement, capture and stream clea
   await page.locator('#start').click()
   const body = page.locator('body')
   await expect(body).toHaveAttribute('data-tracked', 'frame')
+  await expect(page.locator('.back-link')).toBeHidden()
   await page.locator('#hand').click()
   await expect(page.locator('#hand')).toHaveAttribute('aria-pressed', 'false')
   await expect(page.locator('#snap')).toBeEnabled()

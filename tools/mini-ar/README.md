@@ -69,6 +69,8 @@ node serve.mjs
 
 ローカル確認先は `http://127.0.0.1:18762/` です。サーバーはミニARの静的ファイルだけをループバックに配信します。スマホには信頼されたHTTPSオリジンが必要です。Cloudflare Pages向けビルドは既存のワークフローで実行されます。
 
+プレビューの背景はCSSで描画します。フォントは [M PLUS Rounded 1c Bold](https://github.com/google/fonts/tree/main/ofl/mplusrounded1c) を、英数字・かな・画面で使う文字に絞って WOFF2 に変換し、同一オリジンから配信します。[SIL Open Font License 1.1](../../particleAnimation/mini-ar/fonts/OFL.txt) が適用されます。収録外の文字は端末のフォントで表示します。
+
 ビルド時にGoogleのHand Landmarkerモデルを取得し、ハッシュを確認します。出力先は `particleAnimation/mini-ar/dist` で、ライブラリのライセンス表示もここに生成します。WASMの命令セットは端末で自動選択されます。CIではミニARのソースと配信素材に変更がなければ同じビルドのキャッシュを再利用します。キャッシュがない場合はnpmとモデルの配布元への接続が必要です。
 
 ## 動作テスト

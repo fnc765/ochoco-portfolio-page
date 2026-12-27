@@ -14,6 +14,7 @@ const types = {
   '.task': 'application/octet-stream',
   '.png': 'image/png',
   '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
   '.svg': 'image/svg+xml',
   '.glb': 'model/gltf-binary',
   '.txt': 'text/plain; charset=utf-8',
