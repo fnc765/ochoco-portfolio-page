@@ -351,6 +351,40 @@ function assertPrintOrder(card, angle) {
   assert.ok((dx * Math.cos(rad) + dy * Math.sin(rad)) / Math.hypot(dx, dy) > 0.996, 'angle ' + angle)
 }
 
+test('a lost tracking crop can search and refocus in the same frame, but cannot confirm twice', () => {
+  const scan = createScanner()
+  const left = turnedCard(180, false, { center: 106 })
+  const anchor = scan({ image: left, anchor: scan({ image: left }) })
+  const blurred = turnedCard(180, true, { center: 174 })
+  const sharp = turnedCard(180, false, { center: 174 })
+  const region = (image) => ({ x: 0, y: 0, w: 1, h: 1, image })
+  const reads = []
+  const sample = {
+    image: { width: left.width, height: left.height },
+    detail: region(left),
+    cropOnly: true,
+    anchor,
+    expand() {
+      reads.push('overview')
+      return blurred
+    },
+    focus(hit) {
+      reads.push('detail')
+      assert.ok(Math.abs(hit.x * left.width - 174) < 2)
+      return region(sharp)
+    },
+  }
+  assert.ok(scan(sample)?.confirmed)
+  assert.deepEqual(reads, [])
+  sample.detail = region(frame())
+  sample.detail.image.data.fill(150)
+  assert.equal(scan(sample), null)
+  assert.deepEqual(reads, ['overview', 'detail'])
+  const found = scan({ image: blurred, anchor, detail: region(sharp) })
+  assert.ok(found?.reacquired)
+  assertPrintOrder(found, 180)
+})
+
 test('a displaced blurry frame steers the crop, and only two sharp matches move the lock', () => {
   const scan = createScanner()
   const left = turnedCard(180, false, { center: 106 })
@@ -402,6 +436,59 @@ function blurInLowLight(image) {
   }
   return image
 }
+
+test('extra acquisition passes reject empty borders, icons and noisy backgrounds without delaying the next print', () => {
+  const scan = createScanner()
+  const lock = new CardLock()
+  let now = 0
+  function see(image) {
+    const detail = { x: 0, y: 0, w: 1, h: 1, image }
+    const hit = scan({ image, detail, anchor: lock.anchor })
+    now += 60
+    return lock.sample(hit, now)
+  }
+  const noise = frame()
+  let seed = 137
+  for (let i = 0; i < noise.data.length; i += 4) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    noise.data.fill(20 + (seed / 2 ** 32) * 110, i, i + 3)
+  }
+  for (const image of [frame({ type: 'empty' }), frame({ type: 'icon' }), frame({ center: 6 }), noise]) {
+    assert.equal(see(image), null)
+    assert.equal(see(image), null)
+  }
+  const image = turnedCard(270)
+  assert.equal(see(image), null)
+  assertPrintOrder(see(image), 270)
+})
+
+test('first acquisition preserves the outer scale and top under backlight, shadows and motion blur', () => {
+  for (const angle of [0, 90, 180, 270]) {
+    for (const mode of ['backlit', 'shadow', 'motion', 'glare']) {
+      const scan = createScanner()
+      const image = turnedCard(angle)
+      const { data, width } = image
+      if (mode === 'motion') blurInLowLight(image)
+      else
+        for (let i = 0; i < data.length; i += 4) {
+          const x = ((i / 4) % width) - 140
+          const y = Math.floor(i / 4 / width) - 245
+          let value = data[i]
+          if (mode === 'backlit') value = 104 + value * 0.18
+          if (mode === 'shadow') value *= x > 0 ? 0.32 : 1
+          if (mode === 'glare') value += 155 * Math.max(0, 1 - Math.abs(x + 0.27 * y - 50) / 22)
+          data.fill(value, i, i + 3)
+        }
+      const detail = { x: 0, y: 0, w: 1, h: 1, image }
+      const first = scan({ image, detail })
+      const found = scan({ image, detail, anchor: first })
+      const label = mode + ' ' + angle
+      assert.ok(found?.confirmed && !found.fromCode && found.printed, label)
+      assert.ok(Math.abs(found.size * width - 176) < 4, label)
+      assertPrintOrder(found, angle)
+    }
+  }
+})
 
 test('a dim pan keeps the four edges without a readable QR, including across a direction change', () => {
   const scan = createScanner()

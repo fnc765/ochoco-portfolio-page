@@ -1,5 +1,6 @@
 import cv from 'js-aruco2/src/cv.js'
 import jsQR from 'jsqr'
+import { matchPrint } from './card-code.js'
 import { sameCard } from './tracking.js'
 
 const { CV } = cv
@@ -45,10 +46,23 @@ function framed(image, corners, tracking = false) {
   const paper = band(-0.048)
   const low = mean(ring)
   const high = mean(paper)
-  if (high - low < 48) return false
+  if (high - low < 27) return false
   const cut = (low + high) / 2
-  if (ring.filter((p) => p > cut).length > (tracking ? 9 : 6) || paper.filter((p) => p < cut).length > 12)
-    return false
+  if (
+    high - low < 48 ||
+    ring.filter((p) => p > cut).length > (tracking ? 9 : 6) ||
+    paper.filter((p) => p < cut).length > 12
+  ) {
+    // A cast shadow can put the white paper below a global threshold.
+    // Require paired paper-to-ink transitions around the entire frame.
+    const inner = band(0.274, 6),
+      black = band(0.2, 6)
+    if (
+      ring.filter((v, i) => paper[i] - v > 22).length < 51 ||
+      inner.filter((v, i) => v - black[i] > 22).length < 24
+    )
+      return false
+  }
 
   let ink = 0
   for (let i = 0; i < 18; i++) {
@@ -118,7 +132,7 @@ function edgePoints(image, p, dx, dy, len, span) {
 }
 
 // Fit the four lines, not just their rounded corner pixels.
-function refine(corners, contour, image) {
+function refine(corners, contour, image, allowPartial = false) {
   let partial = false
   const lines = corners.map((p, i) => {
     const q = corners[(i + 1) % 4]
@@ -153,7 +167,7 @@ function refine(corners, contour, image) {
       const residual = vv - slope * uv - offset * v
       if (n < 12 || residual > n * 1.5 ** 2) return null
       if (n < 20) {
-        if (partial) return null
+        if (!allowPartial || partial) return null
         partial = true
       }
     }
@@ -176,7 +190,7 @@ const cycle = (points, first) => [...points.slice(first), ...points.slice(0, fir
 // The three 7x7 finder patterns identify the printed top even when the
 // payload is too small to decode. On this card the 25-module QR spans
 // the middle 40% of the black square. Its missing finder is bottom right.
-function printedTop(image, corners) {
+function printedTop(image, corners, compare = false) {
   const index = squareIndex(image, corners)
   const read = (u, v) => image.data[4 * index(u, v) + 1]
   const score = (i, pitch) => {
@@ -204,11 +218,15 @@ function printedTop(image, corners) {
   const inner = band(0.274),
     outer = band(0.212)
   const contrast = mean(inner) - mean(outer)
-  const printed = inner.length >= 12 && outer.length >= 12 && contrast > 35
+  const printed = inner.length >= 12 && outer.length >= 12 && contrast > 24
   const gap = sorted[1] - sorted[0]
   const clear = sorted[1] > 45 && gap > 35
   const balanced =
     printed && sorted[1] > 0.055 * contrast && gap > 0.05 * contrast && gap > 1.5 * (sorted[3] - sorted[1])
+  if (compare && printed) {
+    const first = matchPrint(read)
+    if (first >= 0) return { first, printed: true }
+  }
   if (clear || balanced) return { first: (scores.indexOf(sorted[0]) + 2) % 4, printed: true }
   if (printed) return { first: -1, printed: true }
 
@@ -264,7 +282,9 @@ function printPattern(frame, image, detail) {
 }
 
 function orient(frame, image, detail, anchor) {
-  const hint = printedTop(detail?.image ?? image, pixelsOf(frame, image, detail))
+  const source = detail?.image ?? image
+  const points = pixelsOf(frame, image, detail)
+  const hint = printedTop(source, points, !anchor?.confirmed)
   frame.printed = !!(hint.printed || anchor?.printed)
   let first = hint.first
   frame.oriented = first >= 0
@@ -278,6 +298,11 @@ function orient(frame, image, detail, anchor) {
       }, 0),
     )
     const nearest = scores.indexOf(Math.min(...scores))
+    // Blur can mimic a different missing finder over several frames.
+    // Check the complete pattern only on a suspected turn while locked.
+    if (anchor.confirmed && first >= 0 && nearest !== first && hint.printed) {
+      first = printedTop(source, points, true).first
+    }
     frame.confirmed = !!anchor.oriented && first === nearest
     if (first < 0) {
       first = nearest
@@ -326,11 +351,15 @@ function target(points, width, height, kind) {
   }
 }
 
-export function createDetector() {
+function resize(data, count) {
+  return data.buffer?.byteLength >= count ? new Uint8Array(data.buffer, 0, count) : new Uint8Array(count)
+}
+
+export function createDetector(detail = false) {
   const gray = new CV.Image(),
-    binary = new CV.Image(),
-    scratch = []
-  function find(image, accept) {
+    binary = new CV.Image()
+  let scratch = new Int32Array(0)
+  function find(image, accept, printedOnly = false) {
     const { width, height } = image
     const contours = CV.findContours(binary, scratch)
     let best = null,
@@ -347,7 +376,10 @@ export function createDetector() {
       if (size <= perimeter || !framed(image, corners)) continue
       const points = refine(corners, contour)
       // Only relax the generic square limits for a thick printed border.
-      if ((contour.length < 100 || short < Math.max(20, 0.38 * long)) && !printedTop(image, points).printed)
+      if (
+        (printedOnly || contour.length < 100 || short < Math.max(20, 0.38 * long)) &&
+        !printedTop(image, points).printed
+      )
         continue
       const hit = target(points, width, height, 'frame')
       if (!accept(hit)) continue
@@ -356,35 +388,56 @@ export function createDetector() {
     }
     return best
   }
-  return function detect(image, scanQR = true, accept = () => true, previous = null) {
+  return function detect(
+    image,
+    scanQR = true,
+    accept = () => true,
+    { previous, tracking = false, search = false } = {},
+  ) {
     const { width, height } = image
     if (previous) {
-      const corners = refine(previous, null, image)
+      const corners = refine(previous, null, image, tracking)
       if (
         corners &&
         corners.every((p, i) => length(p, previous[i]) < 48) &&
         CV.isContourConvex(corners) &&
-        framed(image, corners, true)
+        framed(image, corners, tracking)
       ) {
         const hit = target(corners, width, height, 'frame')
         if (accept(hit)) return hit
       }
     }
+    const count = width * height
+    // Reuse storage across scans. Otsu reads the entire array, so expose
+    // only the current crop when switching between search and tracking.
+    if (gray.data.length !== count) {
+      gray.data = resize(gray.data, count)
+      binary.data = resize(binary.data, count)
+    }
+    const padded = (width + 2) * (height + 2)
+    if (scratch.length < padded) scratch = new Int32Array(padded)
     CV.grayscale(image, gray)
-    // Otsu uses the array length, including any pixels from a larger crop.
-    gray.data.length = width * height
-    if (previous) {
-      // A long exposure can erase the local gradient on two opposite
-      // sides. Split the crop into paper and ink before tracing it again.
-      const cut = CV.otsu(gray)
+    function inkOutline(printedOnly) {
+      // During acquisition keep the shadowed paper out of the ink class
+      // and require the additional white inset of the printed marker.
+      const cut = CV.otsu(gray) * (printedOnly ? 0.8 : 1)
       binary.width = width
       binary.height = height
       for (let i = 0; i < gray.data.length; i++) binary.data[i] = gray.data[i] <= cut ? 255 : 0
-      const frame = find(image, accept)
+      return find(image, accept, printedOnly)
+    }
+    if (tracking) {
+      const frame = inkOutline(false)
       if (frame) return frame
     }
-    CV.adaptiveThreshold(gray, binary, 3, 7)
-    const best = find(image, accept)
+    CV.adaptiveThreshold(gray, binary, 3, search ? 4 : 7)
+    let best = find(image, accept)
+    if (!best && search) best = inkOutline(true)
+    if (!best && detail && !tracking) {
+      // A narrow window keeps the border continuous across a bright streak.
+      CV.adaptiveThreshold(gray, binary, 1, 3)
+      best = find(image, accept)
+    }
     if (best || !scanQR) return best
     return readQR(image)
   }
@@ -404,7 +457,7 @@ function hasCardBorder(image, corners) {
         const p = side < 2 ? -offset : 1 + offset
         return side % 2 ? green(t, p) : green(p, t)
       }
-      if (at(0.055) - Math.max(at(0.24), at(0.52)) > 48) matches++
+      if (at(0.055) - Math.max(at(0.24), at(0.52)) > 28) matches++
     }
     if (matches >= 2) sides++
   }
@@ -446,16 +499,61 @@ export function detectDetail(detail, result = readQR(detail.image)) {
   }
 }
 
+// Re-measure an overview candidate against the sharper pixels. Never
+// replace it with a different square merely because both lie in the crop.
+function refineRegion(frame, image, detail) {
+  const prior = pixelsOf(frame, image, detail)
+  const points = refine(prior, null, detail.image)
+  if (
+    !points ||
+    !CV.isContourConvex(points) ||
+    points.some((p, i) => length(p, prior[i]) > Math.max(4, detail.image.width * 0.04)) ||
+    !framed(detail.image, points)
+  )
+    return frame
+  return detectDetail(detail, target(points, detail.image.width, detail.image.height, 'frame'))
+}
+
+// Skip both contour tracing and QR decoding on frames with no visible
+// print. Compare small patches instead of single noisy sensor pixels.
+function hasContrast({ width, height, data }) {
+  const stride = 4 * width
+  let edges = 0
+  for (let y = 0; y + 3 < height; y += 6) {
+    let last = -1,
+      prior = -1,
+      lastNoise = 0,
+      priorNoise = 0
+    for (let x = 0; x + 3 < width; x += 4) {
+      let sum = 0,
+        noise = 0
+      const start = y * stride + x * 4 + 1
+      for (let k = start; k < start + 4 * stride; k += stride) {
+        sum += data[k] + data[k + 4] + data[k + 8] + data[k + 12]
+        noise += Math.abs(data[k] - data[k + 4]) + Math.abs(data[k + 8] - data[k + 12])
+      }
+      if (prior >= 0 && Math.abs(sum - prior) > Math.max(16 * 22, 2 * (noise + priorNoise)) && ++edges >= 4)
+        return true
+      prior = last
+      last = sum
+      priorNoise = lastNoise
+      lastNoise = noise
+    }
+  }
+  return false
+}
+
 // Prefer the printed frame when both a QR and a frame are visible, then
 // stick with the chosen target, even when the contour is interrupted.
 export function createScanner() {
   const overview = createDetector()
-  const cropped = createDetector()
+  const cropped = createDetector(true)
   let scans = 0,
     reference,
     displaced
-  return function scan({ image, detail, anchor, cropOnly }, requestDetail = () => {}) {
+  return function scan({ image, detail, anchor, cropOnly, expand, focus }, requestDetail = () => {}) {
     if (!anchor?.printed || (!anchor.confirmed && !anchor.fromCode)) reference = null
+    if (!cropOnly && detail && !hasContrast(detail.image)) detail = null
     const previous = displaced
     displaced = null
     const accept = (hit) => !anchor || sameCard(anchor, hit)
@@ -478,6 +576,7 @@ export function createScanner() {
       }
       return hit
     }
+    let scanOverview = true
     if (anchor?.kind !== 'qr') {
       let frame = null
       let remote = null
@@ -491,22 +590,26 @@ export function createScanner() {
       }
       if (detail && anchor) {
         const prior =
-          cropOnly &&
+          (cropOnly || (anchor.printed && !anchor.confirmed && !anchor.fromCode)) &&
           anchor.corners?.map((p) => ({
             x: ((p.x + (anchor.shift?.x ?? 0) - detail.x) / detail.w) * detail.image.width,
             y: ((p.y + (anchor.shift?.y ?? 0) - detail.y) / detail.h) * detail.image.height,
           }))
-        const precise = cropped(
-          detail.image,
-          false,
-          (hit) => candidate(detectDetail(detail, hit), detail),
-          prior,
-        )
+        const precise = cropped(detail.image, false, (hit) => candidate(detectDetail(detail, hit), detail), {
+          previous: prior,
+          tracking: cropOnly,
+        })
         if (precise) frame = detectDetail(detail, precise)
       }
       if (frame) return locked(frame, detail)
-      if (cropOnly) return null
-      frame = overview(image, false, candidate)
+      if (cropOnly) {
+        image = expand?.()
+        if (!image) return null
+        cropOnly = false
+        detail = null
+      }
+      scanOverview = hasContrast(image)
+      if (scanOverview) frame = overview(image, false, candidate, { search: !!detail && !anchor })
       if (frame) {
         const inside =
           detail &&
@@ -514,9 +617,14 @@ export function createScanner() {
             ({ x, y }) =>
               x >= detail.x && x < detail.x + detail.w && y >= detail.y && y < detail.y + detail.h,
           )
+        if (inside && !anchor) frame = refineRegion(frame, image, detail)
         return locked(frame, inside ? detail : null)
       }
       if (remote) {
+        if (!remote.region && focus) {
+          remote.region = focus(remote.hit)
+          if (remote.region) remote.hit = refineRegion(remote.hit, image, remote.region)
+        }
         const hit = orient(remote.hit, image, remote.region, null)
         if (hit.printed) requestDetail({ x: hit.x, y: hit.y, size: hit.size })
         if (hit.printed && hit.oriented) {
@@ -542,6 +650,7 @@ export function createScanner() {
     if (qr && accept(qr)) return qr
     // A locked frame only needs the high-resolution crop on a miss.
     if (anchor?.kind === 'frame' || (!anchor && ++scans % 4 !== 0)) return null
+    if (!scanOverview) return null
     const fullQR = readQR(image)
     return fullQR && accept(fullQR) ? fullQR : null
   }

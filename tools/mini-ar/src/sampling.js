@@ -86,15 +86,36 @@ export function readPixels(buffers, video, plan) {
 const buffers = {}
 export const frames = typeof VideoFrame === 'function' && typeof OffscreenCanvas === 'function'
 
-export function unpack(data) {
-  if (!data.frame) return data
+// Keep a transferred frame alive only for the synchronous detector call.
+// A miss can then use the overview and one new native crop immediately.
+export function unpack(data, consume = (sample) => sample) {
+  if (!data.frame) return consume(data)
+  const { frame, plan } = data
+  let failed = false
+  function read(bounds) {
+    try {
+      return readPixels(buffers, frame, bounds)
+    } catch {
+      // Some browsers transfer frames but cannot draw them on a worker.
+      failed = true
+      return null
+    }
+  }
   try {
-    return readPixels(buffers, data.frame, data.plan)
-  } catch {
-    // Some browsers transfer frames but cannot draw them on a worker.
-    self.postMessage({ usePixels: true })
-    return null
+    const sample = read(plan)
+    if (!sample) return null
+    if (plan.cropOnly && plan.anchor?.confirmed && plan.anchor.printed) {
+      sample.expand = () => read({ ...plan, cropOnly: false, detail: null })?.image
+      sample.focus = (hit) => {
+        const ratio = plan.source[2] / plan.source[3]
+        const detail = detailRegion(frame.displayWidth, frame.displayHeight, ratio, hit)
+        return read({ ...plan, detail })?.detail
+      }
+    }
+    const result = consume(sample)
+    return failed ? null : result
   } finally {
-    data.frame.close()
+    frame.close()
+    if (failed) self.postMessage({ usePixels: true })
   }
 }

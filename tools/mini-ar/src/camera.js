@@ -25,7 +25,7 @@ class Detector {
     this.timeout = setTimeout(() => this.abort(), name === 'hand' ? 100000 : 30000)
     try {
       this.worker = new Worker(
-        name === 'marker' ? './dist/marker.worker.js?v=detect2' : './dist/hand.worker.js',
+        name === 'marker' ? './dist/marker.worker.js?v=detect3' : './dist/hand.worker.js',
       )
       this.worker.onerror = () => this.abort()
       this.worker.onmessage = ({ data }) => {

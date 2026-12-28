@@ -1,7 +1,60 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Camera } from '../src/camera.js'
+import { samplePlan, unpack } from '../src/sampling.js'
 import { CardLock } from '../src/tracking.js'
+
+test('worker keeps a single frame open through a retry and releases it even on read failure', (t) => {
+  const { OffscreenCanvas, self } = globalThis
+  t.after(() => {
+    globalThis.OffscreenCanvas = OffscreenCanvas
+    globalThis.self = self
+  })
+  const anchor = { kind: 'frame', confirmed: true, printed: true, x: 0.25, y: 0.55, size: 0.24 }
+  const plan = samplePlan('marker', 720, 1280, 720 / 1280, anchor)
+  const events = []
+  globalThis.OffscreenCanvas = class {
+    getContext() {
+      return {
+        canvas: this,
+        drawImage(frame, x, y, width) {
+          assert.ok(!frame.closed)
+          events.push(width)
+          if (frame.fail && width === frame.displayWidth) throw new Error('unavailable')
+        },
+        getImageData: () => ({}),
+      }
+    }
+  }
+  globalThis.self = { postMessage: (msg) => events.push(msg) }
+  const makeFrame = () => ({
+    displayWidth: 720,
+    displayHeight: 1280,
+    close() {
+      this.closed = true
+      events.push('close')
+    },
+  })
+  const frame = makeFrame()
+  assert.equal(
+    unpack({ frame, plan }, (sample) => {
+      assert.ok(sample.expand())
+      assert.ok(sample.focus({ ...anchor, x: 0.75 }).x > 0.5)
+      return 'ok'
+    }),
+    'ok',
+  )
+  assert.deepEqual(events, [plan.detail.source[2], 720, plan.detail.source[2], 'close'])
+  events.length = 0
+  assert.equal(
+    unpack({ frame: { ...makeFrame(), fail: true }, plan }, (sample) => {
+      sample.expand()
+      return 'ignore'
+    }),
+    null,
+  )
+  assert.deepEqual(events, [plan.detail.source[2], 720, 'close', { usePixels: true }])
+})
 
 test('a faster display does not rescan old pixels, and the hand waits for a marker', () => {
   const video = { readyState: 2, currentTime: 0 }

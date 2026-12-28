@@ -6,11 +6,4 @@ export const code = (
   .split(' ')
   .map((bits) => parseInt(bits, 16))
 
-// Independently generated version 2-L symbol for the printed card URL.
-// The user's photo and its metadata are never part of the test fixtures.
-export const cardCode = (
-  '1fd897f 1040841 1753a5d 175be5d 175e75d 1049141 1fd557f 9300 1e5279d e3b8a2 18e35b0 ' +
-  'b21a6c 1edbf57 2dff1 dd14d6 133e7f1 5509ff 17915 1fc4957 104c312 174c5fb 17528df 175e956 1057c94 1fdb83f'
-)
-  .split(' ')
-  .map((bits) => parseInt(bits, 16))
+export { cardCode } from '../src/card-code.js'
