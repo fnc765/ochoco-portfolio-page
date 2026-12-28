@@ -314,7 +314,7 @@ function setMode(next) {
   $('snap').disabled = next !== 'free'
   $('finder').hidden = next !== 'marker'
   $('status').textContent =
-    next === 'marker' ? findCard : next === 'waiting' ? 'カメラの許可を待っています…' : ''
+    next === 'marker' ? findCard : next === 'waiting' ? 'カメラを許可してね。映像は端末内で処理するよ。' : ''
   $('say').hidden = true
   marker = free = tip = touch = hover = null
   lostAt = -Infinity
@@ -508,11 +508,16 @@ async function dress(index) {
       .forEach((b, i) => b.setAttribute('aria-pressed', String(index === i)))
     body.dataset.outfit = id
     if (mode === 'preview') $('status').textContent = ''
-    if (mode !== 'marker' || marker) appear(first && mode === 'preview' ? 'summon' : 'change')
+    if (mode !== 'waiting' && (mode !== 'marker' || marker)) {
+      appear(first && mode === 'preview' ? 'summon' : 'change')
+    }
     $('start').disabled = false
   } catch (err) {
     console.error(err)
-    if (!stage.actor) $('status').textContent = 'お着替えボタンからもう一度試してね'
+    if (!stage.actor) {
+      if (mode === 'waiting') setMode('preview')
+      $('status').textContent = 'お着替えボタンからもう一度試してね'
+    }
     toast('衣装の読み込みに失敗しました')
   } finally {
     loading = false
@@ -520,15 +525,50 @@ async function dress(index) {
   }
 }
 
+async function startCamera() {
+  toast('')
+  setMode('waiting')
+  if (await camera.start()) {
+    setMode('marker')
+    handEnabled(true)
+  }
+}
+
+function consumeCardLink() {
+  if (location.hash !== '#card' || window.top !== window) return false
+  // Consume the card link once. A reload or a history restore must not
+  // reopen a camera that the visitor has already closed.
+  try {
+    history.replaceState(history.state, '', location.pathname + location.search)
+    return true
+  } catch {
+    // In restricted webviews the normal start button is still available.
+    return false
+  }
+}
+
+async function launch() {
+  if (!consumeCardLink()) {
+    body.dataset.mode = mode
+    return dress(0)
+  }
+  setMode('waiting')
+  $('status').textContent = '名刺ARを準備中…'
+  await dress(0)
+  if (mode !== 'waiting') return
+  function openCard() {
+    // Closing the view or hiding it during the model download cancels launch.
+    if (mode !== 'waiting') return
+    if (document.hidden || !canInteract()) return setMode('preview')
+    startCamera()
+  }
+  if (document.hidden) document.addEventListener('visibilitychange', openCard, { once: true })
+  else openCard()
+}
+
 function wireControls() {
   setupMoves()
-  $('start').onclick = async () => {
-    setMode('waiting')
-    if (await camera.start()) {
-      setMode('marker')
-      handEnabled(true)
-    }
-  }
+  $('start').onclick = startCamera
   $('hand').onclick = () => {
     handEnabled(!hands)
     toast(hands ? '指先を探しています' : '指先トラッキングをオフにしたよ')
@@ -727,9 +767,10 @@ try {
   wirePhoto()
   window.addEventListener('resize', resize)
   resize()
-  dress(0)
+  launch()
   animation = requestAnimationFrame(frame)
 } catch (error) {
   console.error(error)
+  body.dataset.mode = 'preview'
   $('status').textContent = '3D表示を開始できません。WebGL 2対応のブラウザで開いてね。'
 }

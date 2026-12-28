@@ -108,6 +108,97 @@ test('preview, all clothes, gestures, mobile layouts and camera denial', async (
   expect(errors).toEqual([])
 })
 
+test('card link opens the camera once, keeps diagnostics and summons without a tap', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  await feed(page)
+  await local(page, url + '?fps=1#card')
+  await page.evaluate(() => (window.scene.card = 'front'))
+  await expect(page).toHaveURL(url + '?fps=1')
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'marker')
+  await expect(page.locator('body')).toHaveAttribute('data-tracked', 'frame')
+  await expect(page.locator('body')).toHaveAttribute('data-action', 'summon')
+  await expect(page.locator('#start')).toBeHidden()
+  await expect(page.locator('#rates')).toBeVisible()
+  await page.locator('#exit').click()
+  expect(await page.evaluate(() => window.stream.getTracks()[0].readyState)).toBe('ended')
+  await page.reload()
+  await page.locator('body[data-outfit]').waitFor()
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'preview')
+  expect(await page.evaluate(() => !!window.stream)).toBe(false)
+  expect(errors).toEqual([])
+})
+
+test('denied card launch returns to preview and only retries on a tap', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.requests = 0
+    const getUserMedia = async ({ video, audio }) => {
+      window.requests++
+      window.cameraRequest = { video, audio }
+      throw new DOMException('Tap required', 'NotAllowedError')
+    }
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia } })
+  })
+  await local(page, url + '#card')
+  await expect(page.locator('#notice')).toHaveText(/カメラで召喚する/)
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'preview')
+  await expect(page.locator('#start')).toBeEnabled()
+  expect(await page.evaluate(() => window.cameraRequest)).toMatchObject({
+    video: { facingMode: { ideal: 'environment' } },
+    audio: false,
+  })
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  expect(await page.evaluate(() => window.requests)).toBe(1)
+  await page.locator('#start').click()
+  expect(await page.evaluate(() => window.requests)).toBe(2)
+})
+
+test('a background card link waits for visibility and cancels a late grant when hidden', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.show = (visible) => {
+      Object.defineProperty(document, 'hidden', { value: !visible, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    window.show(false)
+    window.requests = 0
+    const getUserMedia = () =>
+      new Promise((resolve) => {
+        window.requests++
+        window.grant = () => {
+          window.stream = document.createElement('canvas').captureStream()
+          resolve(window.stream)
+        }
+      })
+    Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia } })
+  })
+  await local(page, url + '#card')
+  expect(await page.evaluate(() => window.requests)).toBe(0)
+  await page.evaluate(() => window.show(true))
+  expect(await page.evaluate(() => window.requests)).toBe(1)
+  await page.evaluate(() => {
+    window.show(false)
+    window.grant()
+    window.show(true)
+  })
+  await expect(page.locator('body')).toHaveAttribute('data-mode', 'preview')
+  expect(await page.evaluate(() => window.stream.getTracks()[0].readyState)).toBe('ended')
+  expect(await page.evaluate(() => window.requests)).toBe(1)
+})
+
+test('an embedded card link never requests the camera automatically', async ({ page }) => {
+  await feed(page)
+  await local(page)
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe')
+    frame.src = './#card'
+    document.body.append(frame)
+  })
+  const embedded = page.frameLocator('iframe')
+  await expect(embedded.locator('#start')).toBeEnabled()
+  await expect(embedded.locator('body')).toHaveAttribute('data-mode', 'preview')
+  expect(await embedded.locator('body').evaluate(() => !!window.stream)).toBe(false)
+})
+
 test('real video, frame detection, loss, free placement, capture and stream cleanup', async ({ page }) => {
   const errors = []
   page.on('pageerror', (error) => errors.push(error.message))
