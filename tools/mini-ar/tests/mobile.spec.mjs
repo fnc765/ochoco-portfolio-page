@@ -161,7 +161,7 @@ test('real video, frame detection, loss, free placement, capture and stream clea
 
 test.describe('high-density mobile camera', () => {
   test.use({ deviceScaleFactor: 2 })
-  test('pixel fallback tracks the print and preserves full photo size at reduced live resolution', async ({
+  test('pixel fallback tracks the print, renders a sharp crop and restores it after a full photo', async ({
     page,
   }) => {
     const errors = []
@@ -177,14 +177,22 @@ test.describe('high-density mobile camera', () => {
       /映像 [1-9]\d* fps\s+描画 [1-9]\d* fps\s+名刺 [1-9]\d*\/秒\s+手 \d+\/秒/,
     )
     await expect(page.locator('#snap')).toBeEnabled()
-    const liveWidth = () => page.locator('#model').evaluate((c) => c.width)
-    expect(await liveWidth()).toBeLessThan(780)
+    const checkCrop = async () => {
+      const { width, height, dx, dy } = await page.locator('#model').evaluate((c) => {
+        const rect = c.getBoundingClientRect()
+        return { width: c.width, height: c.height, dx: c.width / rect.width, dy: c.height / rect.height }
+      })
+      expect(dx).toBeCloseTo(2)
+      expect(dy).toBeCloseTo(2)
+      expect(width * height).toBeLessThan(780 * 1600)
+    }
+    await checkCrop()
     await page.locator('#snap').click()
     const shot = page.locator('#shot')
     await expect(shot).toBeVisible()
     await shot.evaluate((img) => img.decode())
     expect(await shot.evaluate((img) => [img.naturalWidth, img.naturalHeight])).toEqual([780, 1600])
-    expect(await liveWidth()).toBeLessThan(780)
+    await checkCrop()
     await page.locator('#photo .close').click()
     await page.locator('#exit').click()
     await expect(page.locator('#rates')).toBeHidden()
@@ -257,7 +265,12 @@ for (const [variable, action] of samples) {
     await expect(page.locator('body')).toHaveAttribute('data-tracked', 'frame')
     await expect(page.locator('#hand')).toHaveAttribute('aria-busy', 'false', { timeout: 50000 })
     await page.evaluate(() => (window.scene.hand = true))
-    await expect(page.locator('body')).toHaveAttribute('data-action', action)
+    // On slow inference the wave may be visible for less than the interval
+    // between locator retries before the palm triggers a hug. Check each frame.
+    await page.waitForFunction((name) => document.body.dataset.action === name, action, {
+      polling: 'raf',
+      timeout: 35000,
+    })
     if (action === 'wave') {
       // Real palm landmarks should drive the visit, including the return.
       await expect(page.locator('body')).toHaveAttribute('data-visiting', 'true')

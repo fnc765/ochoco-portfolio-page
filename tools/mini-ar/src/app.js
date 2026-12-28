@@ -6,6 +6,7 @@ import { Effects } from './effects.js'
 import { Camera, drawVideo } from './camera.js'
 import { SignLatch } from './gestures.js'
 import { CardLock, nearAvatar } from './tracking.js'
+import { PreviewQuality } from './render-area.js'
 
 const $ = (id) => document.getElementById(id)
 const body = document.body,
@@ -31,7 +32,7 @@ let zoom = 1,
   loading = false,
   paused = false
 let last = seconds()
-let photoDpr, liveDpr
+let quality
 const showRates = new URLSearchParams(location.search).get('fps') === '1'
 const meter = showRates && document.createElement('div')
 if (meter) {
@@ -42,8 +43,7 @@ let windowStart = 0,
   videoStart = null,
   draws = 0,
   scans = 0,
-  inferences = 0,
-  smoothWindows = 0
+  inferences = 0
 const pos = { x: 0, y: 0, size: 0, card: null }
 const effects = new Effects($('floor'), $('effects'))
 
@@ -57,13 +57,15 @@ function toast(message) {
 function resetRates() {
   windowStart = performance.now()
   videoStart = camera.presented
-  draws = scans = inferences = smoothWindows = 0
+  draws = scans = inferences = 0
+  quality.reset()
 }
 
 function resolution() {
-  const dpr = mode === 'preview' ? photoDpr : liveDpr
-  stage.resize(w, h, dpr)
-  effects.resize(w, h, dpr)
+  const live = mode !== 'preview'
+  stage.resize(w, h, live ? quality.still : quality.max, live)
+  // Sparkles and fingertip feedback don't need the density of the face.
+  effects.resize(w, h, Math.min(quality.max, live ? 1.5 : 2.25))
   nextRender = 0
   resetRates()
   if (meter) meter.hidden = mode === 'preview' || mode === 'waiting'
@@ -80,16 +82,7 @@ function sampleRates(now) {
     meter.textContent = `映像 ${video} fps　描画 ${rate(draws)} fps　名刺 ${rate(scans)}/秒　手 ${rate(inferences)}/秒`
   }
   // Don't resize during acquisition, dialogs or when a background tab wakes.
-  if (draws && elapsed < 2 && canInteract() && !reduced.matches) {
-    smoothWindows = fps > 53 ? smoothWindows + 1 : 0
-    const floor = Math.min(1, photoDpr, 1280 / Math.max(w, h))
-    const scale = fps < 26 ? -0.5 : fps < 36 ? -0.25 : smoothWindows >= 4 ? 0.25 : 0
-    const next = clamp(liveDpr + scale, floor, Math.min(1.75, photoDpr, 1600 / Math.max(w, h)))
-    if (next !== liveDpr) {
-      liveDpr = next
-      resolution()
-    }
-  }
+  if (draws && elapsed < 2 && canInteract()) quality.sample(fps, reduced.matches)
   windowStart = now
   draws = scans = inferences = 0
 }
@@ -98,8 +91,7 @@ function resize() {
   w = view.clientWidth
   h = view.clientHeight
   portrait = !(h <= 540 && w > h)
-  photoDpr = Math.min(devicePixelRatio, 2.25, 2150 / Math.max(w, h))
-  liveDpr = Math.min(photoDpr, 1.5, 1280 / Math.max(w, h))
+  quality = new PreviewQuality(w, h, devicePixelRatio)
   resolution()
   free = null
   tip = null
@@ -312,8 +304,7 @@ function setupMoves() {
 function setMode(next) {
   const previous = mode
   mode = body.dataset.mode = next
-  if (previous !== mode && (previous === 'preview' || mode === 'preview' || previous === 'waiting'))
-    resolution()
+  if (previous !== mode) resolution()
   $('live').hidden = next === 'preview'
   $('floor').hidden = next === 'marker'
   $('mode').hidden = next === 'waiting'
@@ -369,7 +360,10 @@ const camera = new Camera($('feed'), {
       performance.now(),
       nearAvatar(tip, avatar, head) || nearAvatar(tip?.palm, avatar, head) || nearAvatar(touch, avatar, head),
     )
-    if (marker && marker === target) detected = { ...pose, focal }
+    if (marker && marker === target) {
+      detected = { ...pose, focal }
+      quality.track(marker, performance.now())
+    }
     const kind = marker?.kind || 'false'
     if (body.dataset.tracked !== kind) body.dataset.tracked = kind
     if (!marker) {
@@ -456,6 +450,10 @@ function draw(now) {
   const scale = reduced.matches || age >= 0.44 ? 1 : Math.max(0.02, 1 - Math.pow(1 - age / 0.44, 3))
   const base = { ...pos, size: pos.size * scale }
   const actual = { ...avatar, size: avatar.size * scale }
+  if (visible && camera.active) {
+    const ratio = quality.ratio(now)
+    if (stage.pixelRatio !== ratio) stage.resize(w, h, ratio, true)
+  }
   const cue = stage.draw(t, dt, actual, local, reduced.matches, visit, base)
   // Only enable the shutter after drawing a visible model, also on replay.
   if (visible && mode !== 'preview' && $('snap').disabled && (!cue || cue.scale >= 0.6)) {
@@ -682,24 +680,15 @@ function wirePhoto() {
     if (!camera.active || !stage.actor || !pos.size || paused) return
     const ticket = camera.ticket
     const image = document.createElement('canvas')
-    image.width = Math.floor(w * photoDpr)
-    image.height = Math.floor(h * photoDpr)
+    image.width = Math.round(w * quality.photo)
+    image.height = Math.round(h * quality.photo)
     const ctx = image.getContext('2d')
     try {
       paused = true
       drawVideo(ctx, $('feed'))
       // Read WebGL in the render task, before the default framebuffer is cleared.
       if (mode !== 'marker') ctx.drawImage($('floor'), 0, 0, image.width, image.height)
-      try {
-        if (photoDpr !== liveDpr) stage.renderer.setPixelRatio(photoDpr)
-        stage.renderer.render(stage.scene, stage.camera)
-        ctx.drawImage($('model'), 0, 0)
-      } finally {
-        if (photoDpr !== liveDpr) {
-          stage.renderer.setPixelRatio(liveDpr)
-          stage.renderer.render(stage.scene, stage.camera)
-        }
-      }
+      stage.photo(ctx)
       image.toBlob((blob) => {
         if (!blob || camera.ticket !== ticket) {
           paused = false

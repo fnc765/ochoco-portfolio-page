@@ -18,6 +18,7 @@ import { fingerOnCard } from './spatial.js'
 import { choreography } from './motions.js'
 import { Pose } from './pose.js'
 import { attachEyes, eyeLayer } from './eyes.js'
+import { jointBounds, renderArea } from './render-area.js'
 
 export { outfits } from './outfits.js'
 
@@ -59,12 +60,13 @@ export class Stage {
         new MeshBasicMaterial({ map, transparent: true, depthWrite: false }),
       )
       mesh.rotation.x = -Math.PI / 2
+      mesh.updateMatrix()
       const group = new Group()
       group.add(mesh)
       this.scene.add(group)
       return group
     }
-    this.floor = plane(drawCircle, 220, 512)
+    this.floor = plane(drawCircle, 220, 1024)
     this.shadow = plane(drawShadow, 100, 128)
     this.shadow.renderOrder = 1
     this.pivot = new Group()
@@ -73,11 +75,13 @@ export class Stage {
     this.angle = 0
   }
 
-  resize(width, height, pixelRatio) {
+  resize(width, height, pixelRatio, crop = false) {
     this.width = width
     this.height = height
-    this.renderer.setPixelRatio(pixelRatio)
-    this.renderer.setSize(width, height, false)
+    this.pixelRatio = pixelRatio
+    this.crop = crop
+    this.area = undefined
+    this.full = { x: 0, y: 0, width: Math.round(width * pixelRatio), height: Math.round(height * pixelRatio) }
     Object.assign(this.flatCamera, {
       left: -width / 2,
       right: width / 2,
@@ -85,6 +89,62 @@ export class Stage {
       bottom: -height / 2,
     })
     this.flatCamera.updateProjectionMatrix()
+  }
+
+  // Offset the full viewport inside a smaller transparent canvas. Projection,
+  // tracking and touch coordinates stay relative to the original camera image.
+  viewport(area, full = this.full) {
+    const { x, y, width, height } = area
+    const canvas = this.renderer.domElement
+    if (canvas.width !== width || canvas.height !== height) this.renderer.setSize(width, height, false)
+    this.renderer.setViewport(-x, y + height - full.height, full.width, full.height)
+  }
+
+  render() {
+    const { width, height } = this.full
+    this.renderer.domElement.hidden = !this.pivot.visible
+    if (!this.pivot.visible) return
+    let area = this.full
+    if (this.crop && this.actor) {
+      this.scene.updateMatrixWorld()
+      this.camera.updateMatrixWorld()
+      area = renderArea(this.camera, this.parts, width, height, this.area)
+    }
+    const last = this.area
+    if (
+      !last ||
+      last.width !== area.width ||
+      last.height !== area.height ||
+      last.x !== area.x ||
+      last.y !== area.y
+    ) {
+      const style = this.renderer.domElement.style
+      style.width = (area.width * this.width) / width + 'px'
+      style.height = (area.height * this.height) / height + 'px'
+      style.transform = `translate(${(area.x * this.width) / width}px, ${(area.y * this.height) / height}px)`
+      this.viewport(area)
+      this.area = area
+    }
+    this.renderer.render(this.scene, this.camera)
+  }
+
+  photo(ctx) {
+    const { width, height } = ctx.canvas
+    if (this.area && width === this.full.width && height === this.full.height) {
+      // The live crop is already at photo density. Composite it in place.
+      this.renderer.render(this.scene, this.camera)
+      ctx.drawImage(this.renderer.domElement, this.area.x, this.area.y)
+      return
+    }
+    const full = { x: 0, y: 0, width, height }
+    try {
+      this.viewport(full, full)
+      this.renderer.render(this.scene, this.camera)
+      ctx.drawImage(this.renderer.domElement, 0, 0)
+    } finally {
+      this.viewport(this.area ?? this.full)
+      this.renderer.render(this.scene, this.camera)
+    }
   }
 
   async load(id) {
@@ -132,6 +192,12 @@ export class Stage {
     }
     this.model = scene
     this.actor = actor
+    this.parts = jointBounds(actor.mesh)
+    for (const group of [this.floor, this.shadow]) {
+      const plane = group.children[0]
+      plane.geometry.computeBoundingBox()
+      this.parts.push({ object: group, box: plane.geometry.boundingBox.clone().applyMatrix4(plane.matrix) })
+    }
     this.pivot.add(scene)
     this.id = id
     this.angle = 0
@@ -191,7 +257,7 @@ export class Stage {
       }
       this.actor.update(t, dt, tip, reduced, lift, glance, move, visit, this.angle)
     }
-    this.renderer.render(this.scene, this.camera)
+    this.render()
     return cue
   }
 }
