@@ -613,3 +613,22 @@ test('the QR can bridge a broken outline but never starts the pose from extrapol
   const restored = scan({ image, anchor: lock.anchor, detail })
   assert.equal(lock.sample(restored, 300).fromCode, true)
 })
+
+test('subpixel changes of the predicted corners do not move a stationary printed edge', () => {
+  const detect = createDetector(true)
+  for (const angle of [0, 1.8, 37, 43, 92]) {
+    const image = turnedCard(angle, false, { size: 116, depth: 0.98 })
+    const { width, height } = image
+    const { corners } = detect(image, false)
+    const hits = [-0.42, -0.23, 0, 0.23, 0.42].map((offset) => {
+      const previous = corners.map((p) => ({ x: p.x * width + offset, y: p.y * height - offset }))
+      return detect(image, false, () => true, { previous, tracking: true }).corners
+    })
+    for (const hit of hits) {
+      hit.forEach((p, i) => {
+        const q = hits[0][i]
+        assert.ok(Math.hypot((p.x - q.x) * width, (p.y - q.y) * height) < 0.2, 'edge drift at ' + angle)
+      })
+    }
+  }
+})

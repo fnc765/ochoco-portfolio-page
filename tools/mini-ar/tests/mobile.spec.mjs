@@ -267,6 +267,7 @@ test.describe('high-density mobile camera', () => {
     await expect(page.locator('#rates')).toHaveText(
       /映像 [1-9]\d* fps\s+描画 [1-9]\d* fps\s+名刺 [1-9]\d*\/秒\s+手 \d+\/秒\s+送信待ち \d+ ms\s+名刺の処理 \d+ ms/,
     )
+    await expect(page.locator('#rates')).toContainText(/最長\s+描画間隔 [1-9]\d* ms\s+名刺の処理 \d+ ms/)
     await expect(page.locator('#snap')).toBeEnabled()
     const checkCrop = async () => {
       const { width, height, dx, dy } = await page.locator('#model').evaluate((c) => {

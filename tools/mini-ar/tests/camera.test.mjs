@@ -269,3 +269,20 @@ test('video callbacks dispatch before the next paint and preserve the source tim
   callback(performance.now(), { mediaTime: 0.5 })
   assert.deepEqual(sent, [420])
 })
+
+test('a stalled video callback keeps predictions on the media timeline', () => {
+  const video = { readyState: 2, currentTime: 1.1 }
+  const camera = new Camera(video, {})
+  const times = []
+  camera.active = camera.fresh = true
+  camera.videoCallback = 1
+  camera.frameAt = 1100
+  camera.marker = { send: (_video, _now, _ratio, at) => times.push(at) }
+  camera.tick(9200, 0.5)
+  video.currentTime = 1.3
+  camera.tick(9400, 0.5)
+  camera.fresh = true
+  camera.frameAt = 1333
+  camera.tick(9435, 0.5)
+  assert.deepEqual(times, [1100, 1300, 1333])
+})

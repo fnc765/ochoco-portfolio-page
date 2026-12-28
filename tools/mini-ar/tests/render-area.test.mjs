@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Box3, Object3D, PerspectiveCamera, Vector3 } from 'three'
-import { PreviewQuality, renderArea } from '../src/render-area.js'
+import { PreviewQuality, renderArea, RenderClock } from '../src/render-area.js'
 
 const card = (x) => ({
   size: 0.45,
@@ -62,4 +62,37 @@ test('a cropped canvas stays put through small movements and follows a subject t
       if (px >= 0 && px < 1080) assert.ok(px >= area.x && px < area.x + area.width)
     }
   }
+})
+
+test('new video gets the first available refresh without rendering every 90/120 Hz tick', () => {
+  for (const display of [60, 90, 120]) {
+    for (const camera of [24, 30, 60]) {
+      for (const offset of [0, 0.25, 0.5, 0.75]) {
+        const clock = new RenderClock()
+        let last,
+          count = 0,
+          drawn = 0
+        for (let i = 0; i < display * 5; i++) {
+          const t = (1000 * i) / display
+          const video = Math.floor((i * camera) / display + offset)
+          const paint = clock.due(t, true, video)
+          if (video !== last) assert.ok(paint, [display, camera, offset, i].join('/'))
+          if (paint) {
+            assert.ok(t - drawn < 26)
+            drawn = t
+            count++
+          }
+          last = video
+        }
+        assert.ok(count >= 299 && count <= 304, 'draw count ' + count)
+      }
+    }
+  }
+})
+
+test('reduced motion and camera-free preview stay at 30 Hz', () => {
+  const clock = new RenderClock()
+  let count = 0
+  for (let i = 0; i < 600; i++) if (clock.due((i * 1000) / 120, false, i)) count++
+  assert.equal(count, 150)
 })

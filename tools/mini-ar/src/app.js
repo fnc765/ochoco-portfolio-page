@@ -7,7 +7,7 @@ import { Camera, drawVideo } from './camera.js'
 import { SignLatch } from './gestures.js'
 import { CardLock, nearAvatar } from './tracking.js'
 import { CardMotion } from './card-motion.js'
-import { PreviewQuality } from './render-area.js'
+import { PreviewQuality, RenderClock } from './render-area.js'
 
 const $ = (id) => document.getElementById(id)
 const body = document.body,
@@ -19,6 +19,7 @@ let w, h, portrait, stage, toastId, speechId, animation
 const findCard = '名刺の手前から斜めに、黒枠と白い余白を映してね'
 const lock = new CardLock()
 const motion = new CardMotion()
+const renderClock = new RenderClock()
 const signs = new SignLatch()
 let mode = 'preview',
   marker = null,
@@ -47,7 +48,10 @@ let windowStart = 0,
   inferences = 0,
   replies = 0,
   waitingMs = 0,
-  scanMs = 0
+  scanMs = 0,
+  lastDraw = null,
+  longestDrawGap = 0,
+  longestScan = 0
 const pos = { x: 0, y: 0, size: 0, card: null }
 const effects = new Effects($('floor'), $('effects'))
 
@@ -63,6 +67,8 @@ function resetRates() {
   videoStart = camera.presented
   draws = scans = inferences = 0
   replies = waitingMs = scanMs = 0
+  lastDraw = null
+  longestDrawGap = longestScan = 0
   quality.reset()
 }
 
@@ -71,7 +77,7 @@ function resolution() {
   stage.resize(w, h, live ? quality.still : quality.max, live)
   // Sparkles and fingertip feedback don't need the density of the face.
   effects.resize(w, h, Math.min(quality.max, live ? 1.5 : 2.25), mode === 'marker')
-  nextRender = 0
+  renderClock.reset()
   resetRates()
   if (meter) meter.hidden = mode === 'preview' || mode === 'waiting'
 }
@@ -88,6 +94,10 @@ function sampleRates(now) {
     if (replies) {
       meter.textContent += `\n送信待ち ${Math.round(waitingMs / replies)} ms　名刺の処理 ${Math.round(scanMs / replies)} ms`
     }
+    if (longestDrawGap && replies) {
+      meter.textContent += `\n最長　描画間隔 ${Math.round(longestDrawGap)} ms　名刺の処理 ${Math.round(longestScan)} ms`
+    }
+    longestDrawGap = longestScan = 0
     replies = waitingMs = scanMs = 0
   }
   // Don't resize during acquisition, dialogs or when a background tab wakes.
@@ -361,7 +371,9 @@ const camera = new Camera($('feed'), {
     if (meter) {
       replies++
       waitingMs += wait
-      scanMs += performance.now() - time
+      const duration = performance.now() - time
+      scanMs += duration
+      longestScan = Math.max(longestScan, duration)
     }
     if (target) scans++
     const wasVisible = !!marker
@@ -457,6 +469,10 @@ function draw(now) {
   const visible = mode === 'preview' || mode === 'free' || !!marker
   if (!visible && !pos.size) return
   if (visible) draws++
+  if (meter && visible) {
+    if (lastDraw != null) longestDrawGap = Math.max(longestDrawGap, now - lastDraw)
+    lastDraw = now
+  }
   if (!visible) {
     pos.size = 0
     pos.card = null
@@ -490,7 +506,6 @@ function draw(now) {
 
 // Animate the character at display cadence, but keep her feet on the
 // video frame being shown, including on 60/120 Hz screens with 30 Hz video.
-let nextRender = 0
 function frame(now) {
   if (!paused) {
     const time = performance.now()
@@ -498,11 +513,7 @@ function frame(now) {
       camera.tick(time, w / h)
       sampleRates(time)
     }
-    if (now >= nextRender - 3) {
-      const interval = 1000 / (camera.active && !reduced.matches ? 60 : 30)
-      nextRender = Math.max(nextRender + interval, now + interval * 0.5)
-      draw(time)
-    }
+    if (renderClock.due(now, camera.active && !reduced.matches, marker && camera.presented)) draw(time)
   }
   animation = requestAnimationFrame(frame)
 }
@@ -742,6 +753,7 @@ function wirePhoto() {
     const ctx = image.getContext('2d')
     try {
       paused = true
+      lastDraw = null
       drawVideo(ctx, $('feed'))
       // Read WebGL in the render task, before the default framebuffer is cleared.
       if (mode !== 'marker') ctx.drawImage($('floor'), 0, 0, image.width, image.height)

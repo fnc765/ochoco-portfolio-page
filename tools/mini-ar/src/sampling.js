@@ -88,7 +88,7 @@ export const frames = typeof VideoFrame === 'function' && typeof OffscreenCanvas
 
 // Keep a transferred frame alive only for the synchronous detector call.
 // A miss can then use the overview and one new native crop immediately.
-export function unpack(data, consume = (sample) => sample) {
+export function unpack(data, consume = (sample) => sample, patch) {
   if (!data.frame) return consume(data)
   const { frame, plan } = data
   let failed = false
@@ -102,7 +102,7 @@ export function unpack(data, consume = (sample) => sample) {
     }
   }
   try {
-    const sample = read(plan)
+    const sample = patch ?? read(plan)
     if (!sample) return null
     if (plan.cropOnly && plan.anchor?.confirmed && plan.anchor.printed) {
       sample.expand = () => read({ ...plan, cropOnly: false, detail: null })?.image

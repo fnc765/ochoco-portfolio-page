@@ -90,23 +90,31 @@ function framed(image, corners, tracking = false) {
 // and locate the half-light point, not the steepest pair of noisy pixels.
 function edgePoints(image, p, dx, dy, len, span) {
   const points = []
-  const radius = Math.min(44, Math.ceil(span * 0.36))
-  const half = Math.max(2, Math.min(10, Math.round(span * 0.065)))
+  // Scan a real pixel row or column, whichever crosses this edge more directly.
+  const across = Math.abs(dy) > Math.abs(dx)
+  const direction = Math.sign(across ? -dy : dx)
+  const normal = Math.max(Math.abs(dx), Math.abs(dy))
+  const radius = Math.ceil(Math.min(44, span * 0.36) / normal)
+  const half = Math.max(2, Math.round(Math.min(10, span * 0.065) / normal))
   const range = radius + half
   const stripe = new Int16Array(2 * range + 1)
+  const axis = across ? image.width : image.height
+  const step = direction * (across ? 1 : image.width)
   for (let i = 0; i < 24; i++) {
     const along = len * (0.12 + (0.76 * i) / 23)
-    const x = p.x + along * dx,
-      y = p.y + along * dy
+    const x = Math.round(p.x + along * dx)
+    const y = Math.round(p.y + along * dy)
+    if (x < 0 || x >= image.width || y < 0 || y >= image.height) continue
+    const center = across ? x : y
+    const from = Math.max(0, range - (direction > 0 ? center : axis - center - 1))
+    const to = Math.min(2 * range, range + (direction > 0 ? axis - center - 1 : center))
+    let pixel = x + y * image.width + (from - range) * step
     let best = 40,
       start = -1
-    for (let j = 0; j < stripe.length; j++) {
-      const u = Math.round(x - (j - range) * dy),
-        v = Math.round(y + (j - range) * dx)
-      stripe[j] =
-        u >= 0 && u < image.width && v >= 0 && v < image.height ? luminance(image, u + v * image.width) : -1
+    for (let j = from; j <= to; j++, pixel += step) {
+      stripe[j] = luminance(image, pixel)
       const k = j - 2 * half
-      if (k < 0 || stripe[k] < 0 || stripe[j] < 0) continue
+      if (k < from) continue
       // Favor the predicted side over similarly strong edges in the QR.
       const drop = (stripe[k] - stripe[j]) * (1 - (0.42 * Math.abs(k + half - range)) / radius)
       if (drop > best) {
@@ -123,7 +131,9 @@ function edgePoints(image, p, dx, dy, len, span) {
     for (let k = start + 1; k < end; k++) {
       offset += Math.max(0, Math.min(1, (stripe[k] - stripe[end]) * scale - 0.5))
     }
-    points.push({ x: x - offset * dy, y: y + offset * dx, offset })
+    const u = x + (across ? direction * offset : 0),
+      v = y + (across ? 0 : direction * offset)
+    points.push({ x: u, y: v, offset: (v - p.y) * dx - (u - p.x) * dy })
   }
   // Discard isolated edges from a fingertip or the QR inside the frame.
   const shifts = points.map((p) => p.offset).sort((a, b) => a - b)
@@ -217,8 +227,15 @@ function printedTop(image, corners, compare = false) {
       .filter(Number.isFinite)
   const inner = band(0.274),
     outer = band(0.212)
-  const contrast = mean(inner) - mean(outer)
-  const printed = inner.length >= 12 && outer.length >= 12 && contrast > 24
+  const paperLevel = mean(inner)
+  const contrast = paperLevel - mean(outer)
+  // On a tiny sample heart, a blurred rim can darken the white inset.
+  // The business card's thick band is still mostly ink at this radius.
+  const printed =
+    inner.length >= 12 &&
+    outer.length >= 12 &&
+    contrast > 24 &&
+    contrast > (paperLevel - mean(band(0.12))) * 0.3
   const gap = sorted[1] - sorted[0]
   const clear = sorted[1] > 45 && gap > 35
   const balanced =

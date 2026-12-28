@@ -1,5 +1,36 @@
 import { Box3, Matrix4, Vector3 } from 'three'
 
+// A 60 Hz timer on a 90/120 Hz display can repeatedly skip the first
+// refresh showing new video. Give that refresh the next animation slot.
+export class RenderClock {
+  constructor() {
+    this.reset()
+  }
+
+  reset() {
+    this.next = 0
+    this.aligned = -Infinity
+    this.presented = null
+  }
+
+  due(now, live, presented) {
+    const interval = 1000 / (live ? 60 : 30)
+    const fresh = live && presented != null && presented !== this.presented
+    if (now < this.next - 3) {
+      if (!fresh || now < this.next - interval - 3) return false
+      // Align the regular cadence too, avoiding alternating 8/25 ms
+      // gaps on 120 Hz. Limit rephasing when camera delivery is uneven.
+      if (now - this.aligned > 1000) {
+        this.next = now
+        this.aligned = now
+      }
+    }
+    this.presented = presented
+    this.next = Math.max(this.next + interval, now + interval * 0.5)
+    return true
+  }
+}
+
 // Prefer native pixels, capped for tablets and very dense phones. Keep
 // separate budgets for a steady card and a pan on a GPU-bound device.
 export class PreviewQuality {

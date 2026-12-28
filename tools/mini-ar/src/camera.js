@@ -25,7 +25,7 @@ class Detector {
     this.timeout = setTimeout(() => this.abort(), name === 'hand' ? 100000 : 30000)
     try {
       this.worker = new Worker(
-        name === 'marker' ? './dist/marker.worker.js?v=detect3' : './dist/hand.worker.js',
+        name === 'marker' ? './dist/marker.worker.js?v=detect4' : './dist/hand.worker.js',
       )
       this.worker.onerror = () => this.abort()
       this.worker.onmessage = ({ data }) => {
@@ -299,7 +299,10 @@ export class Camera {
       this.marker?.retry?.(now)
       return
     }
-    const frameAt = this.fresh ? (this.frameAt ?? now) : now
+    // If callbacks stall, advance the last media timestamp by elapsed
+    // time. Switching to the page clock here can jump by several seconds.
+    const frameAt =
+      this.fresh || this.frameAt == null ? (this.frameAt ?? now) : this.frameAt + (now - this.sampledAt)
     this.frameAt = frameAt
     this.fresh = false
     this.sampledAt = now

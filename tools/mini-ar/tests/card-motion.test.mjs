@@ -157,3 +157,36 @@ test('repeated side-to-side swings stay aligned through both turnarounds', () =>
   }
   assert.ok(Math.sqrt(squaredError / count) < 2)
 })
+
+test('a fast pan with changing speed forecasts both axes without oscillating at turnarounds', () => {
+  // 60 CSS px radius, 30 fps, one camera frame of worker latency.
+  const motion = new CardMotion()
+  const path = (n) => {
+    const t = (n * 2 * Math.PI * 1.38) / 30
+    return pose(0.43 * Math.sin(t)).origin.add(new Vector3(0, 0.27 * Math.cos(t), 0))
+  }
+  const errors = []
+  for (let i = 0; i < 180; i++) {
+    motion.sample({ origin: path(i), rotation: new Quaternion() }, (i * 1000) / 30)
+    if (i < 6) continue
+    const next = motion.at(((i + 1) * 1000) / 30)
+    errors.push(140 * next.origin.distanceTo(path(i + 1)))
+  }
+  const rms = Math.sqrt(errors.reduce((s, error) => s + error ** 2, 0) / errors.length)
+  assert.ok(rms < 2.5, 'pan error ' + rms)
+})
+
+test('a phone turning around its lens keeps the head aligned even with uncertain card tilt', () => {
+  const motion = new CardMotion()
+  const vertical = new Vector3(0, 1, 0)
+  const card = (i) => {
+    const rotation = new Quaternion().setFromAxisAngle(vertical, (i - 20) * 0.009)
+    return { origin: new Vector3(0, 0, -6).applyQuaternion(rotation), rotation, tiltConfidence: 0 }
+  }
+  for (let i = 0; i < 40; i++) {
+    motion.sample(card(i), i * 33)
+    if (i < 4) continue
+    const predicted = motion.at((i + 1) * 33)
+    assert.ok(predicted.rotation.angleTo(card(i + 1).rotation) < 0.001)
+  }
+})
