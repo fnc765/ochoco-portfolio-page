@@ -25,7 +25,7 @@ class Detector {
     this.timeout = setTimeout(() => this.abort(), name === 'hand' ? 100000 : 30000)
     try {
       this.worker = new Worker(
-        name === 'marker' ? './dist/marker.worker.js?v=sync1' : './dist/hand.worker.js',
+        name === 'marker' ? './dist/marker.worker.js?v=detect2' : './dist/hand.worker.js',
       )
       this.worker.onerror = () => this.abort()
       this.worker.onmessage = ({ data }) => {
@@ -68,10 +68,11 @@ class Detector {
         if (this.name === 'marker' && !data.ready) {
           this.anchor = anchor
           this.frameMiss = anchor?.kind === 'frame' && (!data.marker || data.marker.fromCode)
+          this.focus = this.frameMiss && !data.marker ? data.search : null
           this.misses = this.frameMiss ? this.misses + 1 : 0
           // Recover a moving print on the next video frame. Don't carry
           // the slow search timer past a successful detection either.
-          if (anchor?.kind === 'frame' && this.misses < 3 && !anchor.fromCode) {
+          if (this.quickRetry && !anchor.fromCode) {
             this.next = Math.min(this.next, data.time + trackingInterval)
           }
           this.retry(performance.now())
@@ -100,6 +101,11 @@ class Detector {
     }
   }
 
+  get quickRetry() {
+    // Allow both confirmation reads before backing off on an absent card.
+    return this.anchor?.kind === 'frame' && this.misses < (this.focus ? 5 : 3)
+  }
+
   // Store only a reference to the live element, never a queue of old pixels.
   // Drain on the worker reply so one slow scan doesn't delay every later one.
   retry(now) {
@@ -114,7 +120,7 @@ class Detector {
   send(video, now, ratio, frameAt = now, wait = 0) {
     this.pending = null
     if (this.busy || now < this.next || this.closed) {
-      if (!this.closed && this.name === 'marker' && this.anchor?.kind === 'frame' && this.misses < 3) {
+      if (!this.closed && this.name === 'marker' && this.quickRetry) {
         this.pending = { video, ratio, frameAt, time: now }
       }
       return
@@ -131,6 +137,7 @@ class Detector {
       this.anchor,
       this.frameMiss,
       now >= this.detailAt,
+      this.focus,
     )
     if (plan.detail) this.detailAt = now + 230
     // Don't spend the whole CPU budget looking for an absent hand.

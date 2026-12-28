@@ -93,8 +93,18 @@ test('a stalled worker never queues stale frames and slow transfers switch to on
   assert.equal(samples[5].cropOnly, true)
   assert.ok(samples[5].detail.image.data)
   assert.equal(samples[5].image.data, undefined)
-  reply({ marker: null, time: performance.now() })
+  const search = { x: 0.75, y: 0.6, size: 0.25 }
+  camera.marker.buffers.overview = camera.marker.buffers.detail
+  reply({ marker: null, time: performance.now(), search })
   assert.equal(camera.marker.frameMiss, true)
+  tick(540)
+  assert.equal(samples[6].anchor, target)
+  assert.ok(samples[6].image.data)
+  assert.ok(Math.abs(samples[6].detail.x + samples[6].detail.w / 2 - search.x) < 0.002)
+  reply({ marker: target, time: performance.now() })
+  tick(580)
+  assert.equal(samples[7].cropOnly, true)
+  assert.ok(Math.abs(samples[7].detail.x + samples[7].detail.w / 2 - target.x) < 0.002)
 })
 
 test('a fresh frame blocked by a scan is retried once with its own presentation time', (t) => {

@@ -325,14 +325,13 @@ test('the native detail crop keeps QR pixels sharp without shifting the detected
 
 // Use the same frame-to-code ratio as the printed business card. Rotate
 // both together so even a cold acquisition has to find the printed top.
-function turnedCard(degrees, mask = false) {
+function turnedCard(degrees, mask = false, { center = 140, depth = 1, size = 176 } = {}) {
   const angle = (degrees * Math.PI) / 180
-  const size = 176
-  const image = frame({ type: 'qr', size: size * 0.4, matrix: cardCode, angle })
+  const image = frame({ type: 'qr', size: size * 0.4, matrix: cardCode, angle, center, depth })
   for (let y = 0; y < image.height; y++) {
     for (let x = 0; x < image.width; x++) {
-      const u = (x - 140) * Math.cos(angle) + (y - 245) * Math.sin(angle)
-      const v = (y - 245) * Math.cos(angle) - (x - 140) * Math.sin(angle)
+      const u = (x - center) * Math.cos(angle) + (y - 245) * Math.sin(angle)
+      const v = ((y - 245) * Math.cos(angle) - (x - center) * Math.sin(angle)) / depth
       const d = Math.max(Math.abs(u), Math.abs(v)) / size
       if (d < 0.25 && !mask) continue
       const lum = d < 0.25 ? (Math.hypot(u, v) < 29 ? 145 : 226) : d < 0.5 ? 15 : 225
@@ -351,6 +350,114 @@ function assertPrintOrder(card, angle) {
     dy = (b.y - a.y) * 390
   assert.ok((dx * Math.cos(rad) + dy * Math.sin(rad)) / Math.hypot(dx, dy) > 0.996, 'angle ' + angle)
 }
+
+test('a displaced blurry frame steers the crop, and only two sharp matches move the lock', () => {
+  const scan = createScanner()
+  const left = turnedCard(180, false, { center: 106 })
+  const anchor = scan({ image: left, anchor: scan({ image: left }) })
+  assert.ok(anchor.confirmed)
+  const image = turnedCard(180, true, { center: 174 })
+  let search
+  assert.equal(
+    scan({ image, anchor }, (region) => {
+      search = region
+    }),
+    null,
+  )
+  assert.ok(Math.abs(search.x * 280 - 174) < 1)
+  const plan = samplePlan('marker', 840, 1170, 280 / 390, anchor, true, false, search)
+  assert.equal(plan.anchor, anchor)
+  assert.equal(plan.cropOnly, false)
+  assert.ok(plan.detail.edge > 256)
+  // The same viewport at higher resolution, with the original still preferred.
+  const detail = { x: 0, y: 0, w: 1, h: 1, image: turnedCard(180, false, { center: 174 }) }
+  assert.equal(scan({ image, anchor, detail }), null)
+  assert.ok(!scan({ image: left, anchor, detail }).reacquired)
+  assert.equal(scan({ image, anchor, detail }), null)
+  const found = scan({ image, anchor, detail })
+  assert.ok(found.reacquired)
+  assertPrintOrder(found, 180)
+})
+
+test('a foreshortened print can start tracking, but a narrow plain frame cannot', () => {
+  const scan = createScanner()
+  const image = turnedCard(180, false, { depth: 0.32, size: 200 })
+  const first = scan({ image })
+  assert.ok(first?.printed)
+  const second = scan({ image, anchor: first })
+  assert.ok(second?.confirmed)
+  assertPrintOrder(second, 180)
+  assert.equal(scan({ image: frame({ depth: 0.32, size: 200 }) }), null)
+})
+
+function blurInLowLight(image) {
+  // A 19-pixel horizontal exposure ramp at half brightness.
+  const { data, width } = image
+  const raw = data.slice()
+  for (let i = 0; i < data.length; i += 4) {
+    const x = (i / 4) % width
+    let sum = 0
+    for (let j = -9; j <= 9; j++) sum += raw[i + 4 * Math.max(-x, Math.min(width - 1 - x, j))]
+    data.fill(sum / 38, i, i + 3)
+  }
+  return image
+}
+
+test('a dim pan keeps the four edges without a readable QR, including across a direction change', () => {
+  const scan = createScanner()
+  const clear = turnedCard(180)
+  let anchor = scan({ image: clear, anchor: scan({ image: clear }) })
+  const crop = (image) =>
+    scan({
+      image: { width: image.width, height: image.height },
+      cropOnly: true,
+      anchor,
+      detail: { x: 0, y: 0, w: 1, h: 1, image },
+    })
+  for (const center of [166, 178, 150, 116]) {
+    const image = turnedCard(180, true, { center })
+    blurInLowLight(image)
+    anchor = crop(image)
+    assert.ok(anchor?.confirmed, 'center ' + center)
+    assertPrintOrder(anchor, 180)
+    assert.ok(Math.abs(anchor.x * 280 - center) < 2)
+  }
+  const hidden = frame()
+  hidden.data.fill(160)
+  assert.equal(crop(hidden), null)
+  assert.equal(crop(frame({ type: 'icon' })), null)
+})
+
+test('a blurred border moving beyond the edge search radius is recovered in the same crop', () => {
+  const scan = createScanner()
+  const full = { width: 560, height: 780 }
+  const sharp = turnedCard(0, false, { center: 109 })
+  const detail = { x: 0.25, y: 0.25, w: 0.5, h: 0.5, image: sharp }
+  const initial = detectDetail(detail, scan({ image: sharp }))
+  const anchor = scan({ image: full, anchor: initial, detail, cropOnly: true })
+  assert.ok(anchor?.confirmed)
+  detail.image = blurInLowLight(turnedCard(0, true, { center: 171 }))
+  const next = scan({ image: full, anchor, detail, cropOnly: true })
+  assert.ok(next?.confirmed)
+  assert.ok(Math.abs((next.x - 0.25) * 560 - 171) < 2)
+})
+
+test('a fingertip across part of one edge needs no QR extrapolation', () => {
+  const scan = createScanner()
+  const clear = printedCard(cardCode, false)
+  const anchor = scan({ image: clear, anchor: scan({ image: clear }) })
+  const image = printedCard(cardCode, true, 158)
+  const hit = scan({
+    image: { width: 280, height: 390 },
+    cropOnly: true,
+    anchor,
+    detail: { x: 0, y: 0, w: 1, h: 1, image },
+  })
+  assert.ok(hit?.confirmed)
+  assert.ok(!hit.fromCode)
+  assert.ok(Math.abs(hit.x * 280 - 158) < 1)
+  assert.equal(scan({ image: printedCard(cardCode, true) }), null)
+})
 
 test('the printed top survives all four orientations and a hidden QR across quadrant boundaries', () => {
   let anchor = null

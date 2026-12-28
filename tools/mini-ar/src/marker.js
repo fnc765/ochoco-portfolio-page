@@ -19,11 +19,20 @@ function squareIndex(image, corners) {
   }
 }
 
+// Match the contour detector's grayscale conversion. On a good track we
+// need only the edge strips and validation samples, not every camera pixel.
+function luminance(image, index) {
+  if (index < 0) return 0
+  const data = image.data
+  const i = 4 * index
+  return Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2])
+}
+
 // Local artwork-independent black-frame target. Rectify first: a band of black
 // ink must be bounded by pale paper, with both dark and light ink inside.
-function framed(gray, corners) {
-  const index = squareIndex(gray, corners)
-  const read = (x, y) => gray.data[index(x, y)] ?? 0
+function framed(image, corners, tracking = false) {
+  const index = squareIndex(image, corners)
+  const read = (x, y) => luminance(image, index(x, y))
   const band = (inset, trim = 2) => {
     const values = []
     for (let i = trim; i < 20 - trim; i++) {
@@ -38,7 +47,8 @@ function framed(gray, corners) {
   const high = mean(paper)
   if (high - low < 48) return false
   const cut = (low + high) / 2
-  if (ring.filter((p) => p > cut).length > 6 || paper.filter((p) => p < cut).length > 12) return false
+  if (ring.filter((p) => p > cut).length > (tracking ? 9 : 6) || paper.filter((p) => p < cut).length > 12)
+    return false
 
   let ink = 0
   for (let i = 0; i < 18; i++) {
@@ -61,38 +71,55 @@ function framed(gray, corners) {
   return !(center.filter((p) => p < cut).length >= 22 && gap.filter((p) => p > cut).length >= 27)
 }
 
-// Once locked, look for the outside white-to-black transition across each
-// known edge. A large motion, occlusion or weak contrast falls back to the
-// full contour detector on the same crop.
-function edgePoints(gray, p, dx, dy, len) {
+// Search perpendicular to each predicted side. A moving edge may be a
+// ramp wider than ten pixels: measure contrast across the whole transition
+// and locate the half-light point, not the steepest pair of noisy pixels.
+function edgePoints(image, p, dx, dy, len, span) {
   const points = []
-  const radius = Math.min(18, Math.ceil(len * 0.14))
+  const radius = Math.min(44, Math.ceil(span * 0.36))
+  const half = Math.max(2, Math.min(10, Math.round(span * 0.065)))
+  const range = radius + half
+  const stripe = new Int16Array(2 * range + 1)
   for (let i = 0; i < 24; i++) {
     const along = len * (0.12 + (0.76 * i) / 23)
     const x = p.x + along * dx,
       y = p.y + along * dy
-    let best = 48,
-      offset
-    let prev, prev2
-    for (let j = -radius - 1; j <= radius + 1; j++) {
-      const u = Math.round(x - j * dy),
-        v = Math.round(y + j * dx)
-      const value =
-        u >= 0 && u < gray.width && v >= 0 && v < gray.height ? gray.data[u + v * gray.width] : undefined
-      if (prev2 - value > best) {
-        best = prev2 - value
-        offset = j - 1 + (prev - value) / best - 0.5
+    let best = 40,
+      start = -1
+    for (let j = 0; j < stripe.length; j++) {
+      const u = Math.round(x - (j - range) * dy),
+        v = Math.round(y + (j - range) * dx)
+      stripe[j] =
+        u >= 0 && u < image.width && v >= 0 && v < image.height ? luminance(image, u + v * image.width) : -1
+      const k = j - 2 * half
+      if (k < 0 || stripe[k] < 0 || stripe[j] < 0) continue
+      // Favor the predicted side over similarly strong edges in the QR.
+      const drop = (stripe[k] - stripe[j]) * (1 - (0.42 * Math.abs(k + half - range)) / radius)
+      if (drop > best) {
+        best = drop
+        start = k
       }
-      prev2 = prev
-      prev = value
     }
-    if (offset !== undefined) points.push({ x: x - offset * dy, y: y + offset * dx })
+    if (start < 0) continue
+    // Average the middle half of the ramp. A single noisy pixel can
+    // otherwise send the crossing several pixels off in dim light.
+    const end = start + 2 * half
+    const scale = 2 / (stripe[start] - stripe[end])
+    let offset = start - range + 0.5
+    for (let k = start + 1; k < end; k++) {
+      offset += Math.max(0, Math.min(1, (stripe[k] - stripe[end]) * scale - 0.5))
+    }
+    points.push({ x: x - offset * dy, y: y + offset * dx, offset })
   }
-  return points
+  // Discard isolated edges from a fingertip or the QR inside the frame.
+  const shifts = points.map((p) => p.offset).sort((a, b) => a - b)
+  const center = shifts[shifts.length >> 1]
+  return points.filter((p) => Math.abs(p.offset - center) <= Math.max(2.5, len * 0.03))
 }
 
 // Fit the four lines, not just their rounded corner pixels.
-function refine(corners, contour, gray) {
+function refine(corners, contour, image) {
+  let partial = false
   const lines = corners.map((p, i) => {
     const q = corners[(i + 1) % 4]
     const len = length(p, q)
@@ -104,7 +131,8 @@ function refine(corners, contour, gray) {
       uu = 0,
       uv = 0,
       vv = 0
-    for (const r of contour ?? edgePoints(gray, p, dx, dy, len)) {
+    const edge = contour ?? edgePoints(image, p, dx, dy, len, length(p, corners[(i + 3) % 4]))
+    for (const r of edge) {
       const x = r.x - p.x,
         y = r.y - p.y
       const t = x * dx + y * dy,
@@ -119,7 +147,16 @@ function refine(corners, contour, gray) {
     }
     const slope = n > 5 ? (n * uv - u * v) / (n * uu - u * u) : 0
     const offset = n > 5 ? (v - slope * u) / n : 0
-    if (gray && (n < 20 || vv - slope * uv - offset * v > n * 1.2)) return null
+    if (image) {
+      // One side may be partly covered by a finger. Even on that
+      // side require at least half of its 24 samples to agree.
+      const residual = vv - slope * uv - offset * v
+      if (n < 12 || residual > n * 1.5 ** 2) return null
+      if (n < 20) {
+        if (partial) return null
+        partial = true
+      }
+    }
     const a = -dy - slope * dx,
       b = dx - slope * dy
     return { a, b, c: a * p.x + b * p.y + offset }
@@ -130,7 +167,7 @@ function refine(corners, contour, gray) {
       r = lines[(i + 3) % 4]
     const det = l.a * r.b - r.a * l.b
     const point = { x: (l.c * r.b - r.c * l.b) / det, y: (l.a * r.c - r.a * l.c) / det }
-    return gray || length(point, p) < 3 ? point : p
+    return image || length(point, p) < 3 ? point : p
   })
 }
 
@@ -293,38 +330,61 @@ export function createDetector() {
   const gray = new CV.Image(),
     binary = new CV.Image(),
     scratch = []
+  function find(image, accept) {
+    const { width, height } = image
+    const contours = CV.findContours(binary, scratch)
+    let best = null,
+      perimeter = 0
+    for (const contour of contours) {
+      if (contour.hole || contour.length < 72) continue
+      const corners = CV.approxPolyDP(contour, contour.length * 0.035)
+      if (corners.length !== 4 || !CV.isContourConvex(corners)) continue
+      const sides = corners.map((p, i) => length(p, corners[(i + 1) % 4]))
+      const short = Math.min(...sides),
+        long = Math.max(...sides)
+      if (short < Math.max(12, 0.23 * long)) continue
+      const size = CV.perimeter(corners)
+      if (size <= perimeter || !framed(image, corners)) continue
+      const points = refine(corners, contour)
+      // Only relax the generic square limits for a thick printed border.
+      if ((contour.length < 100 || short < Math.max(20, 0.38 * long)) && !printedTop(image, points).printed)
+        continue
+      const hit = target(points, width, height, 'frame')
+      if (!accept(hit)) continue
+      best = hit
+      perimeter = size
+    }
+    return best
+  }
   return function detect(image, scanQR = true, accept = () => true, previous = null) {
     const { width, height } = image
-    CV.grayscale(image, gray)
     if (previous) {
-      const corners = refine(previous, null, gray)
+      const corners = refine(previous, null, image)
       if (
         corners &&
-        corners.every((p, i) => length(p, previous[i]) < 25) &&
+        corners.every((p, i) => length(p, previous[i]) < 48) &&
         CV.isContourConvex(corners) &&
-        framed(gray, corners)
+        framed(image, corners, true)
       ) {
         const hit = target(corners, width, height, 'frame')
         if (accept(hit)) return hit
       }
     }
-    CV.adaptiveThreshold(gray, binary, 3, 7)
-    const contours = CV.findContours(binary, scratch)
-    let best = null,
-      perimeter = 0
-    for (const contour of contours) {
-      if (contour.hole || contour.length < 100) continue
-      const corners = CV.approxPolyDP(contour, contour.length * 0.035)
-      if (corners.length !== 4 || !CV.isContourConvex(corners)) continue
-      const sides = corners.map((p, i) => length(p, corners[(i + 1) % 4]))
-      if (Math.min(...sides) < Math.max(20, 0.38 * Math.max(...sides))) continue
-      const size = CV.perimeter(corners)
-      if (size <= perimeter || !framed(gray, corners)) continue
-      const hit = target(refine(corners, contour), width, height, 'frame')
-      if (!accept(hit)) continue
-      best = hit
-      perimeter = size
+    CV.grayscale(image, gray)
+    // Otsu uses the array length, including any pixels from a larger crop.
+    gray.data.length = width * height
+    if (previous) {
+      // A long exposure can erase the local gradient on two opposite
+      // sides. Split the crop into paper and ink before tracing it again.
+      const cut = CV.otsu(gray)
+      binary.width = width
+      binary.height = height
+      for (let i = 0; i < gray.data.length; i++) binary.data[i] = gray.data[i] <= cut ? 255 : 0
+      const frame = find(image, accept)
+      if (frame) return frame
     }
+    CV.adaptiveThreshold(gray, binary, 3, 7)
+    const best = find(image, accept)
     if (best || !scanQR) return best
     return readQR(image)
   }
@@ -394,7 +454,7 @@ export function createScanner() {
   let scans = 0,
     reference,
     displaced
-  return function scan({ image, detail, anchor, cropOnly }) {
+  return function scan({ image, detail, anchor, cropOnly }, requestDetail = () => {}) {
     if (!anchor?.printed || (!anchor.confirmed && !anchor.fromCode)) reference = null
     const previous = displaced
     displaced = null
@@ -420,6 +480,15 @@ export function createScanner() {
     }
     if (anchor?.kind !== 'qr') {
       let frame = null
+      let remote = null
+      function candidate(hit, region) {
+        if (accept(hit)) return true
+        // Preserve the sharper measurement when the overview sees it too.
+        if (!cropOnly && reference && (!remote || (region === remote.region && hit.size > remote.hit.size))) {
+          remote = { hit, region }
+        }
+        return false
+      }
       if (detail && anchor) {
         const prior =
           cropOnly &&
@@ -427,17 +496,17 @@ export function createScanner() {
             x: ((p.x + (anchor.shift?.x ?? 0) - detail.x) / detail.w) * detail.image.width,
             y: ((p.y + (anchor.shift?.y ?? 0) - detail.y) / detail.h) * detail.image.height,
           }))
-        const precise = cropped(detail.image, false, (hit) => accept(detectDetail(detail, hit)), prior)
+        const precise = cropped(
+          detail.image,
+          false,
+          (hit) => candidate(detectDetail(detail, hit), detail),
+          prior,
+        )
         if (precise) frame = detectDetail(detail, precise)
       }
       if (frame) return locked(frame, detail)
       if (cropOnly) return null
-      let remote = null
-      frame = overview(image, false, (hit) => {
-        if (accept(hit)) return true
-        if (reference && (!remote || hit.size > remote.size)) remote = hit
-        return false
-      })
+      frame = overview(image, false, candidate)
       if (frame) {
         const inside =
           detail &&
@@ -448,9 +517,10 @@ export function createScanner() {
         return locked(frame, inside ? detail : null)
       }
       if (remote) {
-        const hit = orient(remote, image, null, null)
+        const hit = orient(remote.hit, image, remote.region, null)
+        if (hit.printed) requestDetail({ x: hit.x, y: hit.y, size: hit.size })
         if (hit.printed && hit.oriented) {
-          const ink = printPattern(hit, image, null)
+          const ink = printPattern(hit, image, remote.region)
           if (ink && ink.reduce((sum, v, i) => sum + v * reference[i], 0) > 0.48) {
             // Two independent reads, with the original still preferred.
             if (previous && sameCard(previous, hit)) {

@@ -16,7 +16,7 @@ export function detailRegion(sw, sh, ratio, last) {
     Math.round(
       Math.max(
         220,
-        Math.min(width, height) * (last ? 0.36 : 0.64),
+        last ? Math.min(width, height) * 0.36 : Math.min(480, Math.min(width, height) * 0.77),
         (last?.size ?? 0) * width * (last?.shift ? 2.1 : 1.65),
       ),
     ),
@@ -39,13 +39,19 @@ export function detailRegion(sw, sh, ratio, last) {
 
 // Keep the overview for acquisition and recovery. Once the outside border
 // is locked, a single square around the last detection is sufficient.
-export function samplePlan(name, sw, sh, ratio, anchor, miss, search) {
+export function samplePlan(name, sw, sh, ratio, anchor, miss, search, retry) {
   const length = name === 'hand' ? 384 : 480
   const width = 2 * Math.round((length * Math.min(1, ratio)) / 2)
   const height = 2 * Math.round((length * Math.min(1, 1 / ratio)) / 2)
   const cropOnly =
     name === 'marker' && anchor?.kind === 'frame' && !miss && (!anchor.printed || anchor.confirmed)
-  const detail = name === 'marker' && (anchor || search) ? detailRegion(sw, sh, ratio, anchor) : null
+  // A displaced candidate gets pixels, never ownership of the lock.
+  let focus = miss && retry ? retry : anchor
+  if (cropOnly && anchor.shift) {
+    // Leave room for a reversal while keeping the leading edge in view.
+    focus = { ...anchor, x: anchor.x + anchor.shift.x * 0.65, y: anchor.y + anchor.shift.y * 0.65 }
+  }
+  const detail = name === 'marker' && (anchor || search) ? detailRegion(sw, sh, ratio, focus) : null
   // Upsampling tiny native crops can turn the sample heart into a QR border.
   if (cropOnly) detail.edge = Math.min(256, detail.edge)
   return { width, height, source: cover(sw, sh, ratio, 1), cropOnly, detail, anchor }
