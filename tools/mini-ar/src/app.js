@@ -6,6 +6,7 @@ import { Effects } from './effects.js'
 import { Camera, drawVideo } from './camera.js'
 import { SignLatch } from './gestures.js'
 import { CardLock, nearAvatar } from './tracking.js'
+import { CardMotion } from './card-motion.js'
 import { PreviewQuality } from './render-area.js'
 
 const $ = (id) => document.getElementById(id)
@@ -17,10 +18,10 @@ const clamp = (v, min, max) => Math.max(min, Math.min(max, v))
 let w, h, portrait, stage, toastId, speechId, animation
 const findCard = '名刺の手前から斜めに、黒枠と白い余白を映してね'
 const lock = new CardLock()
+const motion = new CardMotion()
 const signs = new SignLatch()
 let mode = 'preview',
   marker = null,
-  detected = null,
   lostAt = -Infinity
 let hands = false,
   tip = null,
@@ -101,7 +102,7 @@ function resize() {
     if (marker) lostAt = seconds()
     // A crop or result from the old viewport belongs to another projection.
     camera.track('marker', true)
-    marker = detected = null
+    marker = null
     resetPlay()
     updateBar()
     $('snap').disabled = true
@@ -110,9 +111,9 @@ function resize() {
   }
 }
 
-function placement() {
+function placement(now = performance.now()) {
   if (mode === 'marker' && marker) {
-    return cardPlacement(detected, w, h, detected.focal, zoom)
+    return cardPlacement(motion.at(now), w, h, motion.latest.focal, zoom)
   }
   const top = document.querySelector('header').getBoundingClientRect().bottom
   const bottom =
@@ -315,7 +316,7 @@ function setMode(next) {
   $('status').textContent =
     next === 'marker' ? findCard : next === 'waiting' ? 'カメラの許可を待っています…' : ''
   $('say').hidden = true
-  marker = detected = free = tip = touch = hover = null
+  marker = free = tip = touch = hover = null
   lostAt = -Infinity
   resetPlay()
   updateBar()
@@ -346,14 +347,15 @@ function exit() {
 }
 
 const camera = new Camera($('feed'), {
-  marker({ marker: target, ready }) {
+  marker({ marker: target, ready }, frameAt) {
     if (mode !== 'marker' || ready) return
     if (target) scans++
     const wasVisible = !!marker
     const video = $('feed')
     const focal = focalPixels(w, h, video.videoWidth, video.videoHeight)
     const pose =
-      target && solveCard(target.corners, w, h, focal, target.fromCode && marker ? detected?.rotation : null)
+      target &&
+      solveCard(target.corners, w, h, focal, target.fromCode && marker ? motion.latest.rotation : null)
     const head = project(avatar, 0, 0.78)
     marker = lock.sample(
       pose ? target : null,
@@ -361,9 +363,10 @@ const camera = new Camera($('feed'), {
       nearAvatar(tip, avatar, head) || nearAvatar(tip?.palm, avatar, head) || nearAvatar(touch, avatar, head),
     )
     if (marker && marker === target) {
-      detected = { ...pose, focal }
+      if (!wasVisible) motion.hold()
+      motion.sample({ ...pose, focal }, frameAt, marker.kind === 'frame' && !marker.fromCode)
       quality.track(marker, performance.now())
-    }
+    } else motion.hold()
     const kind = marker?.kind || 'false'
     if (body.dataset.tracked !== kind) body.dataset.tracked = kind
     if (!marker) {
@@ -443,7 +446,7 @@ function draw(now) {
   if (!visible) {
     pos.size = 0
     pos.card = null
-  } else follow(pos, placement(), dt)
+  } else follow(pos, placement(now), dt)
   if (!visible) avatar = pos
   const local = visible && stage.actor ? updatePlay(t, dt) : null
   const age = t - (stage.actor?.spawn ?? -1)

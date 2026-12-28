@@ -57,7 +57,7 @@ class Detector {
           this.warmedUp = true
         }
         // The lock owns the target, including across missed frames.
-        const anchor = this.receive(data)
+        const anchor = this.receive(data, this.frameAt)
         if (this.name === 'marker') {
           this.anchor = anchor
           this.frameMiss = anchor?.kind === 'frame' && (!data.marker || data.marker.fromCode)
@@ -86,8 +86,15 @@ class Detector {
     }
   }
 
-  send(video, now, ratio) {
-    if (this.busy || now < this.next || this.closed) return
+  send(video, now, ratio, frameAt = now) {
+    this.pendingAt = null
+    if (this.busy || now < this.next || this.closed) {
+      if (this.name === 'marker' && this.anchor?.kind === 'frame' && !this.frameMiss) this.pendingAt = frameAt
+      return
+    }
+    // A single in-flight job owns this timestamp. Keep the worker's send
+    // time separate so retries don't count as slow GPU transfers.
+    this.frameAt = frameAt
     const plan = samplePlan(
       this.name,
       video.videoWidth,
@@ -201,6 +208,7 @@ export class Camera {
         const presented = (_, metadata) => {
           if (id !== this.ticket) return
           this.presented = metadata.presentedFrames
+          this.frameAt = metadata.presentationTime
           this.fresh = true
           this.videoCallback = this.video.requestVideoFrameCallback(presented)
         }
@@ -239,14 +247,21 @@ export class Camera {
   tick(now, ratio) {
     if (!this.active || this.video.readyState < 2) return
     // currentTime can advance on every display refresh with no new pixels.
-    if (!this.fresh) {
-      if (this.time === this.video.currentTime) return
-      if (this.videoCallback != null && now - this.sampledAt < 180) return
+    if (
+      !this.fresh &&
+      (this.time === this.video.currentTime || (this.videoCallback != null && now - this.sampledAt < 180))
+    ) {
+      // A new frame can arrive just before the worker finishes or the
+      // scan interval expires. Retry only the newest frame on the next paint.
+      const pending = this.marker?.pendingAt
+      if (pending != null && now - this.sampledAt < 24) this.marker.send(this.video, now, ratio, pending)
+      return
     }
+    const frameAt = this.fresh ? (this.frameAt ?? now) : now
     this.fresh = false
     this.sampledAt = now
     this.time = this.video.currentTime
-    this.marker?.send(this.video, now, ratio)
+    this.marker?.send(this.video, now, ratio, frameAt)
     if (!this.marker || this.marker.anchor) this.hand?.send(this.video, now, ratio)
   }
 
@@ -255,6 +270,7 @@ export class Camera {
     this.active = false
     this.time = -1
     this.fresh = false
+    this.frameAt = null
     this.sampledAt = -Infinity
     this.presented = null
     if (this.videoCallback != null) this.video.cancelVideoFrameCallback?.(this.videoCallback)
