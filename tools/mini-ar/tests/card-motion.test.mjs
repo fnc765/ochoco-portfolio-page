@@ -12,47 +12,60 @@ function pose(x, yaw = 0) {
   }
 }
 
-test('a steady pan and turn stay smooth at 60 Hz with uneven camera and delivery times', () => {
+test('feet and turn stay on the displayed video frame with irregular delivery and 60 Hz rendering', () => {
   for (const [hz, latency] of [
     [15, 13],
     [24, 13],
     [30, 13],
     [24, 28],
     [30, 28],
+    [15, 45],
   ]) {
     const motion = new CardMotion()
-    // 140 CSS pixels per marker edge. Travel 2.5 px and turn 0.75° per paint.
     const source = (t) => pose(((t - 1000) * 0.15) / 140, t * 0.045)
-    let next = 0,
-      n = 0,
+    const cameraTime = (i) => (i * 1000) / hz + Math.sin(i * 3.71) * Math.min(8, 200 / hz)
+    let camera = 0,
+      result = 0,
       shown,
-      count = 0,
-      panError = 0,
-      turnError = 0,
-      delay = 0
-    for (let frame = 0; frame <= 108; frame++) {
+      previousX = -Infinity
+    for (let frame = 0; frame <= 120; frame++) {
       const now = (frame * 1000) / 60
-      while (next + latency + 8 * Math.sin(n * 7) <= now) {
-        motion.sample(source(next), next)
-        n++
-        next = (n * 1000) / hz + Math.sin(n * 3.71) * Math.min(8, 200 / hz)
+      while (cameraTime(camera + 1) <= now) camera++
+      while (cameraTime(result) + latency + 8 * Math.sin(result * 7) <= now) {
+        const time = cameraTime(result++)
+        motion.sample(source(time), time)
       }
       if (!motion.latest) continue
-      const goal = cardPlacement(motion.at(now), 400, 800, 700, 1)
+      // A 15/30 Hz camera can repeat pixels for 4/2 paints. The pose must
+      // not slide on that image, even as worker results arrive mid-frame.
+      const video = cameraTime(camera)
+      const goal = cardPlacement(motion.at(video), 400, 800, 700, 1)
       if (!shown) shown = goal
-      const x = shown.x
-      const rotation = shown.card.rotation.clone()
       follow(shown, goal, 1 / 60)
       if (frame < 30) continue
-      count++
-      panError += (shown.x - x - 2.5) ** 2
-      turnError += (MathUtils.radToDeg(rotation.angleTo(shown.card.rotation)) - 0.75) ** 2
-      delay += Math.abs(200 + (now - 1000) * 0.15 - shown.x) / 0.15
+      const actual = source(video)
+      assert.ok(Math.abs(shown.x - 200 - actual.origin.x * 140) < 0.5, 'pan lag at ' + hz)
+      assert.ok(shown.x >= previousX - 0.01, 'backward step at ' + hz)
+      assert.ok(MathUtils.radToDeg(actual.rotation.angleTo(shown.card.rotation)) < 0.2, 'turn lag at ' + hz)
+      previousX = shown.x
     }
-    assert.ok(Math.sqrt(panError / count) < 0.8, 'uneven horizontal steps at ' + hz)
-    assert.ok(Math.sqrt(turnError / count) < 0.14, 'uneven turn at ' + hz)
-    assert.ok(delay / count < 55, 'excessive pan delay at ' + hz)
   }
+})
+
+test('lateral tracking is independent of noisy depth, and a missed scan freezes the drawn pose', () => {
+  const motion = new CardMotion()
+  for (let i = 0; i <= 8; i++) {
+    const p = pose(i * 0.03)
+    p.origin.multiplyScalar(1 + (i % 2 ? 0.008 : -0.008))
+    motion.sample(p, i * 33)
+  }
+  const at = (t) => cardPlacement(motion.at(t), 400, 800, 700, 1)
+  const drawn = at(297)
+  assert.ok(Math.abs(drawn.x - (200 + 9 * 0.03 * 140)) < 0.25)
+  motion.hold(297)
+  assert.deepEqual(at(550), drawn)
+  motion.sample(pose(-1), 580)
+  assert.equal(motion.at(590), motion.latest)
 })
 
 test('prediction uses the short turn across 180°, stays bounded and never changes observations', () => {
@@ -61,14 +74,13 @@ test('prediction uses the short turn across 180°, stays bounded and never chang
   motion.sample(pose(0.3, 177), 40)
   const raw = pose(0.6, -175)
   motion.sample(raw, 80)
-  const between = motion.at(82)
-  assert.ok(between.origin.x > 0.3 && between.origin.x < 0.6)
+  assert.ok(Math.abs(motion.at(80).origin.x - 0.6) < 1e-8)
   const next = motion.at(132)
-  assert.ok(next.origin.x > 0.6 && next.origin.x <= 0.72)
+  assert.ok(next.origin.x > 0.6 && next.origin.x <= 0.85 + 1e-8)
   assert.ok(next.rotation.angleTo(raw.rotation) <= 0.080001)
   assert.ok(next.rotation.angleTo(pose(0, -170).rotation) < 0.01)
   assert.deepEqual(raw, pose(0.6, -175))
-  assert.equal(motion.at(300), motion.latest)
+  assert.deepEqual(motion.at(300), motion.at(180))
 })
 
 test('stops, reversals, tiny jitter and unreliable readings cancel extrapolation', () => {
@@ -90,6 +102,58 @@ test('stops, reversals, tiny jitter and unreliable readings cancel extrapolation
     else motion.sample(pose(0.15, 12), time, reason !== 'qr')
     assert.equal(motion.at(time + 20), motion.latest)
     motion.sample(pose(0.2, 16), time + 33)
-    assert.equal(motion.at(time + 55), motion.latest)
+    if (reason === 'miss' || reason === 'qr') assert.equal(motion.at(time + 55), motion.latest)
+    else assert.ok(motion.at(time + 55).origin.x > 0.2)
   }
+})
+
+test('QR fallback smooths repeated readings without predicting or changing the raw tilt reference', () => {
+  const motion = new CardMotion()
+  motion.sample(pose(0), 0, false)
+  motion.sample(pose(0.05, 2), 100, false)
+  const shown = motion.at(100)
+  assert.ok(shown.origin.x > 0 && shown.origin.x < 0.05)
+  assert.deepEqual(motion.at(200), shown)
+  assert.equal(motion.latest.origin.x, 0.05)
+  motion.sample(pose(0.12, 4), 160)
+  assert.equal(motion.at(210), motion.latest)
+})
+
+test('a near-overhead view damps uncertain tilt but still follows deliberate roll', () => {
+  const motion = new CardMotion()
+  for (const axis of [new Vector3(0, 1, 0), new Vector3(0, 0, 1)]) {
+    motion.hold()
+    motion.sample(pose(0), 0)
+    motion.sample(
+      { ...pose(0), tiltConfidence: 0, rotation: new Quaternion().setFromAxisAngle(axis, 0.06) },
+      33,
+    )
+    const angle = motion.at(33).rotation.angleTo(new Quaternion())
+    if (axis.z) assert.ok(angle > 0.055)
+    else assert.ok(angle < 0.015)
+  }
+})
+
+test('repeated side-to-side swings stay aligned through both turnarounds', () => {
+  // 30 Hz video, 60 Hz display, one camera frame of detection latency.
+  // At the middle of a swing the card travels at about 300 CSS px/s.
+  const x = (frame) => 60 * Math.sin((2 * Math.PI * 0.8 * frame) / 30)
+  const motion = new CardMotion()
+  let shown,
+    squaredError = 0,
+    count = 0
+  for (let frame = 0; frame < 150; frame++) {
+    motion.sample(pose(x(frame) / 140), (frame * 1000) / 30)
+    for (const current of [frame, frame + 1]) {
+      const goal = cardPlacement(motion.at((current * 1000) / 30), 400, 800, 700, 1)
+      if (!shown) shown = goal
+      follow(shown, goal, 1 / 60)
+      if (frame < 10) continue
+      const error = shown.x - 200 - x(current)
+      assert.ok(Math.abs(error) < 4)
+      squaredError += error ** 2
+      count++
+    }
+  }
+  assert.ok(Math.sqrt(squaredError / count) < 2)
 })

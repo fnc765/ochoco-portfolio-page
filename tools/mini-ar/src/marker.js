@@ -198,13 +198,36 @@ function printedTop(image, corners) {
   return { first: -1 }
 }
 
-function orient(frame, image, detail, anchor) {
-  const source = detail?.image ?? image
-  const pixels = frame.corners.map(({ x, y }) => ({
-    x: detail ? ((x - detail.x) / detail.w) * source.width : x * image.width,
-    y: detail ? ((y - detail.y) / detail.h) * source.height : y * image.height,
+function pixelsOf(frame, image, detail) {
+  return frame.corners.map(({ x, y }) => ({
+    x: detail ? ((x - detail.x) / detail.w) * detail.image.width : x * image.width,
+    y: detail ? ((y - detail.y) / detail.h) * detail.image.height : y * image.height,
   }))
-  const hint = printedTop(source, pixels)
+}
+
+// A quick pan can carry the print beyond both the crop and the proximity
+// gate. Compare only the varying ink inside the frame, skipping the three
+// common finder patterns. The normalized samples stay in this worker.
+function printPattern(frame, image, detail) {
+  const data = (detail?.image ?? image).data
+  const index = squareIndex(detail?.image ?? image, pixelsOf(frame, image, detail))
+  const samples = []
+  for (let y = 0; y < 25; y++) {
+    for (let x = 0; x < 25; x++) {
+      if (x === 6 || y === 6 || (y < 8 && x >= 17) || (x < 8 && (y < 8 || y >= 17))) continue
+      const pixel = index(0.5 + (x - 12) * 0.016, 0.5 + (y - 12) * 0.016)
+      if (pixel < 0) return null
+      samples.push(data[pixel * 4 + 1])
+    }
+  }
+  const avg = mean(samples)
+  const norm = Math.sqrt(samples.reduce((s, v) => s + (v - avg) ** 2, 0))
+  if (norm < 15 * Math.sqrt(samples.length)) return null
+  return samples.map((v) => (v - avg) / norm)
+}
+
+function orient(frame, image, detail, anchor) {
+  const hint = printedTop(detail?.image ?? image, pixelsOf(frame, image, detail))
   frame.printed = !!(hint.printed || anchor?.printed)
   let first = hint.first
   frame.oriented = first >= 0
@@ -368,28 +391,81 @@ export function detectDetail(detail, result = readQR(detail.image)) {
 export function createScanner() {
   const overview = createDetector()
   const cropped = createDetector()
-  let scans = 0
+  let scans = 0,
+    reference,
+    displaced
   return function scan({ image, detail, anchor, cropOnly }) {
+    if (!anchor?.printed || (!anchor.confirmed && !anchor.fromCode)) reference = null
+    const previous = displaced
+    displaced = null
     const accept = (hit) => !anchor || sameCard(anchor, hit)
+    function locked(frame, region) {
+      const hit = orient(frame, image, region, anchor)
+      // During a pan allow the next crop to cover a larger displacement.
+      // Use hysteresis to keep the sampling scale stable near the threshold.
+      if (anchor && cropOnly) {
+        const dx = hit.x - anchor.x,
+          dy = hit.y - anchor.y
+        const step = Math.hypot(dx, (dy * image.height) / image.width)
+        if (step > hit.size * (anchor.shift ? 0.045 : 0.09)) {
+          // Hint only: refine still measures all four edges from new pixels.
+          const weight = Math.min(1, (hit.size * 0.22) / step)
+          hit.shift = { x: dx * weight, y: dy * weight }
+        }
+      }
+      if (!reference && hit.printed && hit.confirmed && hit.oriented) {
+        reference = printPattern(hit, image, region)
+      }
+      return hit
+    }
     if (anchor?.kind !== 'qr') {
       let frame = null
       if (detail && anchor) {
         const prior =
           cropOnly &&
           anchor.corners?.map((p) => ({
-            x: ((p.x - detail.x) / detail.w) * detail.image.width,
-            y: ((p.y - detail.y) / detail.h) * detail.image.height,
+            x: ((p.x + (anchor.shift?.x ?? 0) - detail.x) / detail.w) * detail.image.width,
+            y: ((p.y + (anchor.shift?.y ?? 0) - detail.y) / detail.h) * detail.image.height,
           }))
         const precise = cropped(detail.image, false, (hit) => accept(detectDetail(detail, hit)), prior)
         if (precise) frame = detectDetail(detail, precise)
       }
-      if (cropOnly) return frame ? orient(frame, image, detail, anchor) : null
-      frame ??= overview(image, false, accept)
-      if (!frame && detail && !anchor) {
+      if (frame) return locked(frame, detail)
+      if (cropOnly) return null
+      let remote = null
+      frame = overview(image, false, (hit) => {
+        if (accept(hit)) return true
+        if (reference && (!remote || hit.size > remote.size)) remote = hit
+        return false
+      })
+      if (frame) {
+        const inside =
+          detail &&
+          frame.corners.every(
+            ({ x, y }) =>
+              x >= detail.x && x < detail.x + detail.w && y >= detail.y && y < detail.y + detail.h,
+          )
+        return locked(frame, inside ? detail : null)
+      }
+      if (remote) {
+        const hit = orient(remote, image, null, null)
+        if (hit.printed && hit.oriented) {
+          const ink = printPattern(hit, image, null)
+          if (ink && ink.reduce((sum, v, i) => sum + v * reference[i], 0) > 0.48) {
+            // Two independent reads, with the original still preferred.
+            if (previous && sameCard(previous, hit)) {
+              return { ...hit, confirmed: true, reacquired: true }
+            }
+            displaced = hit
+            return null
+          }
+        }
+      }
+      if (detail && !anchor) {
         const small = cropped(detail.image, false)
         if (small) frame = detectDetail(detail, small)
       }
-      if (frame) return orient(frame, image, detail, anchor)
+      if (frame) return locked(frame, detail)
       if (anchor && !detail) return null
     }
     const qr = detail && detectDetail(detail)

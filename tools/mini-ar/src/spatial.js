@@ -70,7 +70,7 @@ export function solveCard(corners, width, height, focal, previous = null) {
     right.normalize().add(new Vector3().crossVectors(up, front.normalize())).normalize()
     front.crossVectors(right, up)
     const rotation = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(right, up, front))
-    return { origin: center.clone().divideScalar(unit), rotation }
+    return { origin: center.clone().divideScalar(unit), rotation, tiltConfidence: mix }
   }
   const result = basis(1)
   // An occluded frame reconstructed from the tiny inner QR can reverse

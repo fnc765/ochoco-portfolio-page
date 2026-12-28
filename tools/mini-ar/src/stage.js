@@ -40,6 +40,8 @@ export class Stage {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true })
     this.renderer.outputColorSpace = SRGBColorSpace
     this.scene = new Scene()
+    // Cropping and rendering share one update of the entire skeleton.
+    this.scene.matrixWorldAutoUpdate = false
     this.camera = new OrthographicCamera(-1, 1, 1, -1, 0.01, 6000)
     this.camera.position.z = 2500
     this.flatCamera = this.camera
@@ -100,15 +102,17 @@ export class Stage {
     this.renderer.setViewport(-x, y + height - full.height, full.width, full.height)
   }
 
-  render() {
+  render(time) {
     const { width, height } = this.full
     this.renderer.domElement.hidden = !this.pivot.visible
     if (!this.pivot.visible) return
+    this.scene.updateMatrixWorld()
     let area = this.full
     if (this.crop && this.actor) {
-      this.scene.updateMatrixWorld()
       this.camera.updateMatrixWorld()
-      area = renderArea(this.camera, this.parts, width, height, this.area)
+      // Sliding off the side during a quick pan shouldn't shrink the MSAA
+      // buffer only to grow it back a couple of video frames later.
+      area = renderArea(this.camera, this.parts, width, height, this.area, time >= this.shrinkAt)
     }
     const last = this.area
     if (
@@ -119,8 +123,9 @@ export class Stage {
       last.y !== area.y
     ) {
       const style = this.renderer.domElement.style
-      style.width = (area.width * this.width) / width + 'px'
-      style.height = (area.height * this.height) / height + 'px'
+      this.shrinkAt = time + 0.75
+      if (last?.width !== area.width) style.width = (area.width * this.width) / width + 'px'
+      if (last?.height !== area.height) style.height = (area.height * this.height) / height + 'px'
       style.transform = `translate(${(area.x * this.width) / width}px, ${(area.y * this.height) / height}px)`
       this.viewport(area)
       this.area = area
@@ -257,7 +262,7 @@ export class Stage {
       }
       this.actor.update(t, dt, tip, reduced, lift, glance, move, visit, this.angle)
     }
-    this.render()
+    this.render(t)
     return cue
   }
 }
@@ -271,26 +276,9 @@ export function avatarPoint(x, y, pose, yaw = 0) {
 
 export function follow(position, goal, dt) {
   if (goal.card) {
-    const card = position.card
-    if (!card) {
-      Object.assign(position, goal)
-      return
-    }
-    // Keep subpixel jitter quiet, but follow a moving card within a camera
-    // frame. Scale the threshold by the projected size, not device pixels.
-    const travel = Math.hypot(position.x - goal.x, position.y - goal.y) / goal.size
-    const depth = Math.abs(goal.size - position.size) / goal.size
-    const motion = MathUtils.smoothstep(Math.max(travel, depth), 0.008, 0.085)
-    const turn = MathUtils.smoothstep(card.rotation.angleTo(goal.card.rotation), 0.045, 0.24)
-    const alpha = 1 - Math.exp(-dt * (16 + 48 * motion))
-    card.origin.lerp(goal.card.origin, alpha)
-    card.rotation.slerp(goal.card.rotation, 1 - Math.exp(-dt * (16 + 34 * turn)))
-    card.height = MathUtils.lerp(card.height, goal.card.height, alpha)
-    card.focal = goal.card.focal
-    const k = card.focal / -card.origin.z
-    position.x = card.w / 2 + card.origin.x * k
-    position.y = card.h / 2 - card.origin.y * k
-    position.size = card.height * k
+    // CardMotion already filtered this video frame. Filtering again at
+    // display rate makes the feet trail the print on every pan.
+    Object.assign(position, goal)
     return
   }
   const alpha = 1 - Math.exp(-dt * 16)

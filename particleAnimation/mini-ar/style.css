@@ -121,6 +121,8 @@ svg {
   pointer-events: none;
 }
 #view #rates {
+  white-space: pre-line;
+  text-align: center;
   inset: calc(var(--top) + 50px) auto auto 50%;
   transform: translateX(-50%);
   width: max-content;

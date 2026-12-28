@@ -50,7 +50,15 @@ export class CardLock {
         this.candidate = next
         return null
       }
-      if (sameCard(this.anchor, next)) {
+      const relocated =
+        this.last?.printed &&
+        (this.last.confirmed || this.last.fromCode) &&
+        next.reacquired &&
+        next.kind === 'frame' &&
+        next.printed &&
+        next.confirmed &&
+        !next.fromCode
+      if (sameCard(this.anchor, next) || relocated) {
         this.candidate = null
         this.last = next
         this.misses = 0

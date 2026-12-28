@@ -114,9 +114,17 @@ test('a confirmed frame needs just one bounded read, with full recovery on a mis
   const locked = plan(marker)
   assert.equal(locked.cropOnly, true)
   assert.equal(locked.detail.edge, 256)
+  for (const size of [0.17, 0.24, 0.34]) {
+    const region = (wide) =>
+      samplePlan('marker', 590, 1280, 590 / 1280, { ...marker, size, shift: wide && { x: 0.04, y: 0 } })
+        .detail
+    assert.equal(region(false).edge, Math.min(region(false).source[2], 256))
+    assert.equal(region(true).edge, Math.min(region(true).source[2], 256))
+    if (size >= 0.24) assert.ok(region(true).w > region(false).w)
+  }
   let reads = 0
   const ctx = {
-    canvas: {},
+    canvas: { width: 0, height: 0 },
     drawImage() {},
     getImageData(x, y, width, height) {
       reads++
@@ -128,6 +136,9 @@ test('a confirmed frame needs just one bounded read, with full recovery on a mis
   assert.equal(reads, 1)
   assert.deepEqual(sample.detail.image, { width: 256, height: 256 })
   assert.deepEqual(sample.image, { width: 240, height: 480 })
+  const small = samplePlan('marker', 480, 800, 390 / 800, { ...marker, size: 0.1 })
+  assert.deepEqual(readPixels(buffers, {}, small).detail.image, { width: 220, height: 220 })
+  assert.deepEqual(ctx.canvas, { width: 256, height: 256 })
   for (const recovery of [
     plan(marker, true),
     plan({ ...marker, confirmed: false }),
@@ -234,19 +245,41 @@ test('only hands within reach can extend the lifetime of a hidden marker', () =>
 
 // An 80 px QR centered in a 200 px frame. Interrupt the left edge without
 // covering the QR itself, as a finger can during an interaction.
-function printedCard(matrix, covered) {
-  const image = frame({ type: 'qr', size: 80, matrix })
+function printedCard(matrix, covered, center = 140) {
+  const image = frame({ type: 'qr', size: 80, matrix, center })
   for (let y = 0; y < image.height; y++) {
     for (let x = 0; x < image.width; x++) {
-      const edge = Math.max(Math.abs(x - 140), Math.abs(y - 245))
+      const edge = Math.max(Math.abs(x - center), Math.abs(y - 245))
       if (edge < 50) continue
-      const blocked = covered && x < 87 && Math.abs(y - 245) < 27
+      const blocked = covered && x < center - 53 && Math.abs(y - 245) < 27
       const lum = blocked ? 167 : edge < 100 ? 15 : 225
       image.data.set([lum, lum, lum, 255], 4 * (y * image.width + x))
     }
   }
   return image
 }
+
+test('a fast pan needs two consecutive matching prints to reacquire outside the lock', () => {
+  const scan = createScanner()
+  const lock = new CardLock()
+  let now = 0
+  function see(image) {
+    const hit = scan({ image, anchor: lock.anchor })
+    now += 33
+    return lock.sample(hit, now, true)
+  }
+  const left = printedCard(cardCode, false, 112)
+  const other = printedCard(code, false, 168)
+  const right = printedCard(cardCode, false, 168)
+  assert.equal(see(left), null)
+  const original = see(left)
+  assert.ok(original.confirmed)
+  for (const candidate of [other, other, right, other, right]) assert.equal(see(candidate), original)
+  const moved = see(right)
+  assert.equal(moved.reacquired, true)
+  assert.ok(Math.abs(moved.x * 280 - 168) < 2)
+  assert.equal(see(right).reacquired, undefined)
+})
 
 test('the printed QR preserves the original scale when a fingertip breaks the border', () => {
   const scan = createScanner()

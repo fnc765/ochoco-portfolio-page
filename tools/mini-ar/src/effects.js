@@ -33,10 +33,15 @@ export class Effects {
     this.bursts = []
   }
 
-  resize(w, h, dpr) {
+  resize(w, h, dpr, onCard = false) {
     this.w = w
     this.h = h
     for (const c of [this.base, this.front]) {
+      if (onCard && c === this.base) {
+        c.canvas.width = c.canvas.height = 1
+        this.hadFloor = false
+        continue
+      }
       c.canvas.width = Math.round(w * dpr)
       c.canvas.height = Math.round(h * dpr)
       c.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -57,12 +62,7 @@ export class Effects {
     if (this.hadFloor) c.clearRect(0, 0, this.w, this.h)
     if (this.hadAccent) f.clearRect(0, 0, this.w, this.h)
     this.hadFloor = size > 1 && !pose.card
-    this.hadAccent = !!(
-      cue ||
-      finger ||
-      this.bursts.length ||
-      (actor && t - actor.start <= moves[actor.action]?.duration)
-    )
+    this.hadAccent = !!(cue || finger || this.bursts.length)
     const clock = reduced ? 0 : t
     if (this.hadFloor) {
       c.save()
@@ -98,7 +98,9 @@ export class Effects {
       c.restore()
     }
     if (cue) summonLight(f, avatar, cue.age)
-    else if (!reduced && actor && size > 1) accent(f, avatar, actor.action, t - actor.start)
+    else if (!reduced && actor && size > 1) {
+      this.hadAccent = accent(f, avatar, actor.action, t - actor.start) || this.hadAccent
+    }
     if (finger) {
       f.save()
       f.translate(finger.x, finger.y)
@@ -243,9 +245,14 @@ export function drawShadow(c) {
 
 // Keep the small cues in the character's screen space, including during
 // a visit. They are decorative and don't cover the face in saved photos.
+const sparkles = new Set([...dances, 'clap', 'five'])
+const hearts = new Set(['kiss', 'hug', 'blush', 'come'])
+const symbols = { doze: 'z', tilt: '?', startle: '!!', sneeze: '…', pout: '×' }
+
 function accent(ctx, pose, action, age) {
   const duration = moves[action]?.duration
-  if (!duration || age < 0 || age > duration) return
+  if (!duration || age < 0 || age > duration) return false
+  if (!sparkles.has(action) && !hearts.has(action) && !symbols[action]) return false
   const p = age / duration,
     { size } = pose
   const head = project(pose, 0, 0.78)
@@ -255,7 +262,7 @@ function accent(ctx, pose, action, age) {
   ctx.translate(head.x, head.y)
   ctx.scale(scale, scale)
   ctx.globalAlpha = Math.min(1, flicker * 3)
-  if (dances.includes(action) || action === 'clap' || action === 'five') {
+  if (sparkles.has(action)) {
     for (let i = 0; i < 6; i++) {
       const a = (age * 0.96 + i / 6) * tau
       stamp(
@@ -268,7 +275,7 @@ function accent(ctx, pose, action, age) {
         a * 0.26,
       )
     }
-  } else if (['kiss', 'hug', 'blush', 'come'].includes(action)) {
+  } else if (hearts.has(action)) {
     for (let i = 0; i < 3; i++) {
       const q = (p - (action === 'kiss' ? 0.39 : 0.2) - 0.09 * i) * 2.6
       if (q < 0 || q > 1) continue
@@ -282,7 +289,7 @@ function accent(ctx, pose, action, age) {
         0.3 * Math.sin(q * 5),
       )
     }
-  } else if (['doze', 'tilt', 'startle', 'sneeze', 'pout'].includes(action)) {
+  } else {
     const sleepy = action === 'doze'
     ctx.lineJoin = 'round'
     ctx.lineWidth = 4
@@ -290,7 +297,7 @@ function accent(ctx, pose, action, age) {
     ctx.fillStyle = sleepy ? '#8960ab' : '#df486b'
     ctx.font = 'bold 24px system-ui,sans-serif'
     for (let i = 0; i < (sleepy ? 3 : 1); i++) {
-      const text = { doze: 'z', tilt: '?', startle: '!!', sneeze: '…', pout: '×' }[action]
+      const text = symbols[action]
       const x = 63 + 11 * i,
         y = -21 - 14 * i + 5 * Math.sin(age * 3 + i)
       ctx.strokeText(text, x, y)
@@ -298,4 +305,5 @@ function accent(ctx, pose, action, age) {
     }
   }
   ctx.restore()
+  return true
 }

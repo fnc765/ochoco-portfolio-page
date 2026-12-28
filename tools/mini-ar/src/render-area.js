@@ -84,11 +84,11 @@ export function jointBounds(mesh) {
 
 // Leave a gutter for small movements. Allocate in blocks and shrink only
 // after a substantial change in scale, not on every breath or hand tremor.
-function fit(start, end, limit, offset, size) {
+function fit(start, end, limit, offset, size, shrink) {
   const lo = Math.min(limit, Math.max(0, Math.floor(start) - 4))
   const hi = Math.max(0, Math.min(limit, Math.ceil(end) + 4))
   const desired = Math.min(limit, Math.ceil((hi - lo + 64) / 128) * 128)
-  if (size < hi - lo || size > desired + 128 || !size) size = desired
+  if (size < hi - lo || (shrink && size > desired + 128) || !size) size = desired
   else if (lo >= offset && hi <= offset + size) return [offset, size]
   const center = Math.round((lo + hi - size) / 2)
   return [Math.max(0, Math.min(limit - size, center)), size]
@@ -101,7 +101,7 @@ const bounds = new Box3()
 
 // Project the few dozen boxes instead of skinning thousands of vertices
 // again on the CPU. All coordinates here are physical drawing pixels.
-export function renderArea(camera, parts, width, height, previous = {}) {
+export function renderArea(camera, parts, width, height, previous = {}, shrink = true) {
   vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
   bounds.makeEmpty()
   for (const { object, box } of parts) {
@@ -111,13 +111,21 @@ export function renderArea(camera, parts, width, height, previous = {}) {
   }
   const { min, max } = bounds
   if (max.z > 1 || !Number.isFinite(min.x + min.y + max.x + max.y)) return { x: 0, y: 0, width, height }
-  const [x, w] = fit(((min.x + 1) * width) / 2, ((max.x + 1) * width) / 2, width, previous.x, previous.width)
+  const [x, w] = fit(
+    ((min.x + 1) * width) / 2,
+    ((max.x + 1) * width) / 2,
+    width,
+    previous.x,
+    previous.width,
+    shrink,
+  )
   const [y, h] = fit(
     ((1 - max.y) * height) / 2,
     ((1 - min.y) * height) / 2,
     height,
     previous.y,
     previous.height,
+    shrink,
   )
   return { x, y, width: w, height: h }
 }

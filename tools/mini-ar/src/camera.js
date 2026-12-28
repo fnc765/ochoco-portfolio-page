@@ -1,6 +1,8 @@
 import { cover, samplePlan, readPixels } from './sampling.js'
 export { cover, detailRegion } from './sampling.js'
 
+const trackingInterval = 14
+
 export function drawVideo(ctx, video, ratio) {
   const { width, height } = ctx.canvas
   const source = cover(video.videoWidth, video.videoHeight, ratio ?? width / height, 1)
@@ -18,10 +20,13 @@ class Detector {
     this.buffers = {}
     this.detailAt = 0
     this.slowFrames = 0
+    this.misses = 0
     // The hand worker also has to fetch its model and WASM on a cold start.
     this.timeout = setTimeout(() => this.abort(), name === 'hand' ? 100000 : 30000)
     try {
-      this.worker = new Worker('./dist/' + name + '.worker.js')
+      this.worker = new Worker(
+        name === 'marker' ? './dist/marker.worker.js?v=sync1' : './dist/hand.worker.js',
+      )
       this.worker.onerror = () => this.abort()
       this.worker.onmessage = ({ data }) => {
         if (this.closed) return
@@ -44,7 +49,9 @@ class Detector {
           const elapsed = end - data.time
           const hand = this.name === 'hand'
           if (this.frames && this.warmedUp) {
-            const slow = elapsed > (hand ? 160 : 65)
+            // Don't move work onto the UI thread because a full search or
+            // QR decode was slow. Measure just the worker's video readback.
+            const slow = hand ? elapsed > 160 : data.readMs > 45
             this.slowFrames = slow ? this.slowFrames + 1 : 0
             if (this.slowFrames >= 2) this.frames = false
           }
@@ -57,10 +64,17 @@ class Detector {
           this.warmedUp = true
         }
         // The lock owns the target, including across missed frames.
-        const anchor = this.receive(data, this.frameAt)
-        if (this.name === 'marker') {
+        const anchor = this.receive(data, this.frameAt, this.wait)
+        if (this.name === 'marker' && !data.ready) {
           this.anchor = anchor
           this.frameMiss = anchor?.kind === 'frame' && (!data.marker || data.marker.fromCode)
+          this.misses = this.frameMiss ? this.misses + 1 : 0
+          // Recover a moving print on the next video frame. Don't carry
+          // the slow search timer past a successful detection either.
+          if (anchor?.kind === 'frame' && this.misses < 3 && !anchor.fromCode) {
+            this.next = Math.min(this.next, data.time + trackingInterval)
+          }
+          this.retry(performance.now())
         }
       }
     } catch {
@@ -86,15 +100,29 @@ class Detector {
     }
   }
 
-  send(video, now, ratio, frameAt = now) {
-    this.pendingAt = null
+  // Store only a reference to the live element, never a queue of old pixels.
+  // Drain on the worker reply so one slow scan doesn't delay every later one.
+  retry(now) {
+    const pending = this.pending
+    if (!pending || this.busy || now < this.next) return
+    this.pending = null
+    if (now - pending.time < 24 && pending.video.readyState >= 2) {
+      this.send(pending.video, now, pending.ratio, pending.frameAt, now - pending.time)
+    }
+  }
+
+  send(video, now, ratio, frameAt = now, wait = 0) {
+    this.pending = null
     if (this.busy || now < this.next || this.closed) {
-      if (this.name === 'marker' && this.anchor?.kind === 'frame' && !this.frameMiss) this.pendingAt = frameAt
+      if (!this.closed && this.name === 'marker' && this.anchor?.kind === 'frame' && this.misses < 3) {
+        this.pending = { video, ratio, frameAt, time: now }
+      }
       return
     }
     // A single in-flight job owns this timestamp. Keep the worker's send
     // time separate so retries don't count as slow GPU transfers.
     this.frameAt = frameAt
+    this.wait = wait
     const plan = samplePlan(
       this.name,
       video.videoWidth,
@@ -107,7 +135,8 @@ class Detector {
     if (plan.detail) this.detailAt = now + 230
     // Don't spend the whole CPU budget looking for an absent hand.
     const recovering = this.frameMiss || this.anchor?.kind === 'qr'
-    const interval = this.name === 'hand' ? (this.idle ? 150 : 72) : plan.cropOnly ? 22 : recovering ? 96 : 56
+    const interval =
+      this.name === 'hand' ? (this.idle ? 150 : 72) : plan.cropOnly ? trackingInterval : recovering ? 96 : 56
     this.next = now + interval
     this.busy = true
     try {
@@ -160,6 +189,7 @@ class Detector {
   close() {
     clearTimeout(this.timeout)
     this.closed = true
+    this.pending = null
     this.worker?.terminate()
     try {
       this.hand?.close()
@@ -208,9 +238,16 @@ export class Camera {
         const presented = (_, metadata) => {
           if (id !== this.ticket) return
           this.presented = metadata.presentedFrames
-          this.frameAt = metadata.presentationTime
+          // Velocity belongs to the source video timeline. A delayed display
+          // callback need not mean the camera moved faster on the next frame.
+          this.frameAt = Number.isFinite(metadata.mediaTime)
+            ? metadata.mediaTime * 1000
+            : metadata.presentationTime
           this.fresh = true
           this.videoCallback = this.video.requestVideoFrameCallback(presented)
+          if (this.marker?.frames && this.ratio && !this.callbacks.paused?.()) {
+            this.tick(performance.now(), this.ratio)
+          }
         }
         this.videoCallback = this.video.requestVideoFrameCallback(presented)
       }
@@ -246,18 +283,17 @@ export class Camera {
 
   tick(now, ratio) {
     if (!this.active || this.video.readyState < 2) return
+    this.ratio = ratio
     // currentTime can advance on every display refresh with no new pixels.
     if (
       !this.fresh &&
       (this.time === this.video.currentTime || (this.videoCallback != null && now - this.sampledAt < 180))
     ) {
-      // A new frame can arrive just before the worker finishes or the
-      // scan interval expires. Retry only the newest frame on the next paint.
-      const pending = this.marker?.pendingAt
-      if (pending != null && now - this.sampledAt < 24) this.marker.send(this.video, now, ratio, pending)
+      this.marker?.retry?.(now)
       return
     }
     const frameAt = this.fresh ? (this.frameAt ?? now) : now
+    this.frameAt = frameAt
     this.fresh = false
     this.sampledAt = now
     this.time = this.video.currentTime
@@ -271,6 +307,7 @@ export class Camera {
     this.time = -1
     this.fresh = false
     this.frameAt = null
+    this.ratio = null
     this.sampledAt = -Infinity
     this.presented = null
     if (this.videoCallback != null) this.video.cancelVideoFrameCallback?.(this.videoCallback)

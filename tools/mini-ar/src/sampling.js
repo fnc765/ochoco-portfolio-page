@@ -14,7 +14,11 @@ export function detailRegion(sw, sh, ratio, last) {
     width,
     height,
     Math.round(
-      Math.max(220, Math.min(width, height) * (last ? 0.36 : 0.64), (last?.size ?? 0) * width * 1.65),
+      Math.max(
+        220,
+        Math.min(width, height) * (last ? 0.36 : 0.64),
+        (last?.size ?? 0) * width * (last?.shift ? 2.1 : 1.65),
+      ),
     ),
   )
   // Align the crop to actual camera pixels. Subpixel resampling smears
@@ -42,7 +46,7 @@ export function samplePlan(name, sw, sh, ratio, anchor, miss, search) {
   const cropOnly =
     name === 'marker' && anchor?.kind === 'frame' && !miss && (!anchor.printed || anchor.confirmed)
   const detail = name === 'marker' && (anchor || search) ? detailRegion(sw, sh, ratio, anchor) : null
-  // Avoid reallocating the canvas on every slight change in distance.
+  // Upsampling tiny native crops can turn the sample heart into a QR border.
   if (cropOnly) detail.edge = Math.min(256, detail.edge)
   return { width, height, source: cover(sw, sh, ratio, 1), cropOnly, detail, anchor }
 }
@@ -56,8 +60,11 @@ export function readPixels(buffers, video, plan) {
       buffers[key] = canvas.getContext('2d', { willReadFrequently: true, alpha: false })
     }
     const ctx = buffers[key]
-    if (ctx.canvas.width !== w) ctx.canvas.width = w
-    if (ctx.canvas.height !== h) ctx.canvas.height = h
+    // Grow once for tracking. A larger acquisition buffer can be reused:
+    // only the exact rectangle just drawn will be read and transferred.
+    const minimum = key === 'detail' ? 256 : 0
+    if (ctx.canvas.width < w) ctx.canvas.width = Math.max(minimum, w)
+    if (ctx.canvas.height < h) ctx.canvas.height = Math.max(minimum, h)
     ctx.drawImage(video, ...bounds, 0, 0, w, h)
     return ctx.getImageData(0, 0, w, h)
   }

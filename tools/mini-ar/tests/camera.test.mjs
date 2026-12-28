@@ -39,6 +39,8 @@ test('a faster display does not rescan old pixels, and the hand waits for a mark
 })
 
 test('a stalled worker never queues stale frames and slow transfers switch to one pixel crop', (t) => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
   const samples = []
   const worker = globalThis.Worker
   const videoFrame = globalThis.VideoFrame
@@ -68,31 +70,36 @@ test('a stalled worker never queues stale frames and slow transfers switch to on
   camera.track('marker', true)
   const reply = (data) => camera.marker.worker.onmessage({ data })
   const tick = (time) => {
+    clock = time
     video.currentTime = time / 1000
     camera.tick(time, 0.5)
   }
   reply({ ready: true, frames: true })
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 5; i++) {
     tick(i * 100)
     tick(i * 100 + 66)
     assert.equal(samples.length, i + 1)
     assert.ok(samples[i].frame)
-    reply({ marker: target, time: performance.now() - 90 })
+    // A long QR search or CPU stall alone is not a slow video transfer.
+    clock = i * 100 + 94
+    reply({ marker: target, time: i * 100, readMs: i < 3 ? 3 : 70 })
   }
   camera.marker.buffers.detail = {
     canvas: {},
     drawImage() {},
     getImageData: () => ({ data: new Uint8ClampedArray(256 * 256 * 4) }),
   }
-  tick(300)
-  assert.equal(samples[3].cropOnly, true)
-  assert.ok(samples[3].detail.image.data)
-  assert.equal(samples[3].image.data, undefined)
+  tick(500)
+  assert.equal(samples[5].cropOnly, true)
+  assert.ok(samples[5].detail.image.data)
+  assert.equal(samples[5].image.data, undefined)
   reply({ marker: null, time: performance.now() })
   assert.equal(camera.marker.frameMiss, true)
 })
 
 test('a fresh frame blocked by a scan is retried once with its own presentation time', (t) => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
   const submitted = [],
     received = []
   const anchor = { kind: 'frame', x: 0.5, y: 0.5, size: 0.3 }
@@ -120,32 +127,82 @@ test('a fresh frame blocked by a scan is retried once with its own presentation 
   camera.active = true
   camera.videoCallback = 1
   camera.track('marker', true)
-  const reply = (data = { marker: anchor, time: performance.now() }) =>
-    camera.marker.worker.onmessage({ data })
+  const reply = (at, marker = anchor) => {
+    clock = at
+    camera.marker.worker.onmessage({ data: { marker, time: submitted.at(-1) } })
+  }
   const present = (at, now) => {
     camera.fresh = true
     camera.frameAt = at
     camera.tick(now, 0.5)
   }
-  reply({ ready: true, frames: true })
+  camera.marker.worker.onmessage({ data: { ready: true, frames: true } })
   present(0, 0) // Acquire the frame before testing the faster crop interval.
-  reply()
+  reply(10)
   submitted.length = received.length = 0
   present(102, 110)
-  reply()
-  present(122, 126) // 22 ms scan interval has not elapsed.
+  reply(117)
+  present(122, 126)
   camera.tick(143, 0.5)
   present(150, 157) // Worker still processing the second frame.
   present(166, 173) // The newest frame supersedes the blocked one.
-  reply()
+  reply(181) // Drain immediately on reply rather than waiting for the next paint.
+  assert.deepEqual(submitted, [110, 126, 181])
   camera.tick(190, 0.5)
-  reply()
+  reply(200)
   camera.tick(207, 0.5)
-  assert.deepEqual(submitted, [110, 143, 190])
+  assert.deepEqual(submitted, [110, 126, 181])
   assert.deepEqual(received, [102, 122, 166])
   present(210, 215)
   present(227, 231)
-  reply()
+  reply(263, null)
   camera.tick(265, 0.5) // No late retry after a long stall.
-  assert.deepEqual(submitted, [110, 143, 190, 215])
+  assert.deepEqual(submitted, [110, 126, 181, 215])
+  present(266, 270)
+  reply(282)
+  present(299, 303) // Recovery cleared the 96 ms search timer.
+  assert.deepEqual(submitted.slice(-2), [270, 303])
+  present(330, 336)
+  camera.stop()
+  assert.equal(submitted.length, 6)
+})
+
+test('video callbacks dispatch before the next paint and preserve the source timestamp', async (t) => {
+  const stream = { getVideoTracks: () => [{}], getTracks: () => [] }
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { mediaDevices: { getUserMedia: async () => stream } },
+  })
+  let callback,
+    paused = false
+  const video = {
+    readyState: 2,
+    currentTime: 0,
+    play: async () => {},
+    requestVideoFrameCallback(fn) {
+      callback = fn
+      return 1
+    },
+  }
+  const sent = []
+  const camera = new Camera(video, { paused: () => paused, error: assert.fail })
+  t.after(() => {
+    camera.stop()
+    if (original) Object.defineProperty(globalThis, 'navigator', original)
+    else delete globalThis.navigator
+  })
+  assert.ok(await camera.start())
+  camera.tick(10, 0.5)
+  camera.marker = { frames: true, close() {}, send: (_v, _t, _r, at) => sent.push(at) }
+  const metadata = { mediaTime: 0.42, presentationTime: performance.now() }
+  callback(performance.now(), metadata)
+  assert.deepEqual(sent, [420])
+  camera.tick(performance.now(), 0.5)
+  assert.deepEqual(sent, [420])
+  paused = true
+  callback(performance.now(), { mediaTime: 0.46 })
+  camera.stop()
+  callback(performance.now(), { mediaTime: 0.5 })
+  assert.deepEqual(sent, [420])
 })

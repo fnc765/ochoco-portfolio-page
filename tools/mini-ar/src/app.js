@@ -44,7 +44,10 @@ let windowStart = 0,
   videoStart = null,
   draws = 0,
   scans = 0,
-  inferences = 0
+  inferences = 0,
+  replies = 0,
+  waitingMs = 0,
+  scanMs = 0
 const pos = { x: 0, y: 0, size: 0, card: null }
 const effects = new Effects($('floor'), $('effects'))
 
@@ -59,6 +62,7 @@ function resetRates() {
   windowStart = performance.now()
   videoStart = camera.presented
   draws = scans = inferences = 0
+  replies = waitingMs = scanMs = 0
   quality.reset()
 }
 
@@ -66,7 +70,7 @@ function resolution() {
   const live = mode !== 'preview'
   stage.resize(w, h, live ? quality.still : quality.max, live)
   // Sparkles and fingertip feedback don't need the density of the face.
-  effects.resize(w, h, Math.min(quality.max, live ? 1.5 : 2.25))
+  effects.resize(w, h, Math.min(quality.max, live ? 1.5 : 2.25), mode === 'marker')
   nextRender = 0
   resetRates()
   if (meter) meter.hidden = mode === 'preview' || mode === 'waiting'
@@ -81,6 +85,10 @@ function sampleRates(now) {
     const video = videoStart == null ? '—' : rate(camera.presented - videoStart)
     videoStart = camera.presented
     meter.textContent = `映像 ${video} fps　描画 ${rate(draws)} fps　名刺 ${rate(scans)}/秒　手 ${rate(inferences)}/秒`
+    if (replies) {
+      meter.textContent += `\n送信待ち ${Math.round(waitingMs / replies)} ms　名刺の処理 ${Math.round(scanMs / replies)} ms`
+    }
+    replies = waitingMs = scanMs = 0
   }
   // Don't resize during acquisition, dialogs or when a background tab wakes.
   if (draws && elapsed < 2 && canInteract()) quality.sample(fps, reduced.matches)
@@ -113,7 +121,7 @@ function resize() {
 
 function placement(now = performance.now()) {
   if (mode === 'marker' && marker) {
-    return cardPlacement(motion.at(now), w, h, motion.latest.focal, zoom)
+    return cardPlacement(motion.at(camera.frameAt ?? now), w, h, motion.latest.focal, zoom)
   }
   const top = document.querySelector('header').getBoundingClientRect().bottom
   const bottom =
@@ -347,8 +355,14 @@ function exit() {
 }
 
 const camera = new Camera($('feed'), {
-  marker({ marker: target, ready }, frameAt) {
+  paused: () => paused,
+  marker({ marker: target, ready, time }, frameAt, wait) {
     if (mode !== 'marker' || ready) return
+    if (meter) {
+      replies++
+      waitingMs += wait
+      scanMs += performance.now() - time
+    }
     if (target) scans++
     const wasVisible = !!marker
     const video = $('feed')
@@ -363,10 +377,10 @@ const camera = new Camera($('feed'), {
       nearAvatar(tip, avatar, head) || nearAvatar(tip?.palm, avatar, head) || nearAvatar(touch, avatar, head),
     )
     if (marker && marker === target) {
-      if (!wasVisible) motion.hold()
+      if (!wasVisible || marker.reacquired) motion.hold()
       motion.sample({ ...pose, focal }, frameAt, marker.kind === 'frame' && !marker.fromCode)
       quality.track(marker, performance.now())
-    } else motion.hold()
+    } else motion.hold(camera.frameAt)
     const kind = marker?.kind || 'false'
     if (body.dataset.tracked !== kind) body.dataset.tracked = kind
     if (!marker) {
@@ -474,8 +488,8 @@ function draw(now) {
   )
 }
 
-// Input is paced by new camera frames. Interpolate the pose and animate
-// independently between detections, even on a 30 Hz camera.
+// Animate the character at display cadence, but keep her feet on the
+// video frame being shown, including on 60/120 Hz screens with 30 Hz video.
 let nextRender = 0
 function frame(now) {
   if (!paused) {
@@ -484,7 +498,7 @@ function frame(now) {
       camera.tick(time, w / h)
       sampleRates(time)
     }
-    if (now >= nextRender - 1) {
+    if (now >= nextRender - 3) {
       const interval = 1000 / (camera.active && !reduced.matches ? 60 : 30)
       nextRender = Math.max(nextRender + interval, now + interval * 0.5)
       draw(time)

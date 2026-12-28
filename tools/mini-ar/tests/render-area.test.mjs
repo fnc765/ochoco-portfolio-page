@@ -47,6 +47,11 @@ test('a cropped canvas stays put through small movements and follows a subject t
   let area = position(0)
   assert.ok(area.width * area.height < 1080 * 2160 * 0.5)
   assert.deepEqual(position(0.005, area), area)
+  position(0)
+  const big = { x: 0, y: 0, width: 1080, height: 2160 }
+  // A brief pan into a corner must not reallocate the underlying canvas.
+  assert.deepEqual(renderArea(camera, [{ object, box }], 1080, 2160, big, false), big)
+  assert.deepEqual(renderArea(camera, [{ object, box }], 1080, 2160, big, true), area)
   for (const x of [-1, -0.7, 0.3, 1, 2, -2]) {
     area = position(x, area)
     assert.ok(area.x >= 0 && area.y >= 0 && area.width > 0 && area.height > 0)
